@@ -1,228 +1,315 @@
-"""PHAN NHẤT DINH - CHUỘT GTA5.  Cài: pip install pywebview   Chạy: python chuot_gta5.py"""
-import ctypes, json, os, plistlib, subprocess, sys
-from pathlib import Path
-import webview
+import os, sys, platform, subprocess, shutil, tempfile, time, ctypes, re
+import psutil, webview
 
-BACKUP = Path(os.getenv("APPDATA") or Path.home()) / "PhanNhatDinhWF" / "mouse_backup.json"
-BRANDS = {0x046D: "Logitech", 0x1532: "Razer", 0x1038: "SteelSeries", 0x1B1C: "Corsair", 0x05AC: "Apple", 0x045E: "Microsoft", 0x0B05: "ASUS"}
-PROFILE = BACKUP.with_name("mouse_profile.json")
-PS = r"""[Console]::OutputEncoding=[Text.Encoding]::UTF8
-Get-PnpDevice -Class Mouse -PresentOnly | % { $id=$_.InstanceId; $name=$_.FriendlyName
- for($i=0;$i -lt 4 -and $id -notmatch '^(USB|BTH)';$i++){$id=(Get-PnpDeviceProperty -InstanceId $id DEVPKEY_Device_Parent).Data}
- $d=(Get-PnpDeviceProperty -InstanceId $id DEVPKEY_Device_BusReportedDeviceDesc).Data
- if($d){$name=$d}; "$name`t$id" }"""
+WIN = sys.platform == "win32"
+HIGH = "8c5e7fda-e8bf-4a96-9a85-a6e23a8c635c"
 
-def find_mice():
-    """Đọc tên chuột đang cắm (chỉ đọc, không đổi gì)."""
-    out = []
+def run(*cmd):
     try:
-        if sys.platform == "darwin":
-            def walk(n):
-                if n.get("PrimaryUsagePage") == 1 and n.get("PrimaryUsage") == 2 and n.get("Product"):
-                    out.append([n["Product"], BRANDS.get(n.get("VendorID"), ""), n.get("Transport", "")])
-                for c in n.get("IORegistryEntryChildren", []):
-                    walk(c)
-            raw = subprocess.run(["ioreg", "-r", "-c", "IOHIDDevice", "-l", "-a"], capture_output=True, timeout=15).stdout
-            for n in plistlib.loads(raw):
-                walk(n)
-        elif os.name == "nt":
-            r = subprocess.run(["powershell", "-NoProfile", "-Command", PS], capture_output=True, text=True,
-                               encoding="utf-8", errors="ignore", timeout=30, creationflags=0x08000000)
-            for line in r.stdout.splitlines():
-                name, _, dev = line.partition("\t")
-                vid = dev.upper().partition("VID_")[2][:4]
-                brand = BRANDS.get(int(vid, 16), "") if len(vid) == 4 else ""
-                out.append([name, brand, "Bluetooth" if dev.upper().startswith("BTH") else "USB" if vid else ""])
-    except Exception:
-        pass
-    return [list(x) for x in dict.fromkeys(map(tuple, out))]
+        r = subprocess.run(cmd, capture_output=True, text=True, errors="replace", timeout=20,
+                           creationflags=0x08000000 if WIN else 0)
+        return r.returncode == 0, (r.stdout or r.stderr).strip()
+    except Exception as e:
+        return False, str(e)
 
-NAMES = {"speed": "Tốc độ con trỏ", "accel": "Tăng tốc chuột", "scroll": "Dòng cuộn", "dbl": "Click đúp (ms)"}
+def ps(q):
+    return run("powershell", "-NoProfile", "-Command", q)[1] if WIN else ""
 
-class Win:
-    """Cài đặt chuột thật của Windows."""
-    def __init__(self):
-        self.u = ctypes.windll.user32
-        self.f = self.u.SystemParametersInfoW
-        self.f.argtypes = [ctypes.c_uint, ctypes.c_uint, ctypes.c_void_p, ctypes.c_uint]
+def nvidia():
+    keys = ["name", "memory.total", "temperature.gpu", "utilization.gpu",
+            "power.limit", "power.min_limit", "power.max_limit", "power.default_limit"]
+    ok, out = run("nvidia-smi", "--query-gpu=" + ",".join(keys), "--format=csv,noheader,nounits")
+    return dict(zip(keys, [x.strip() for x in out.splitlines()[0].split(",")])) if ok and out else None
 
-    def read(self):
-        speed, lines, m = ctypes.c_int(), ctypes.c_uint(), (ctypes.c_int * 3)()
-        self.f(0x70, 0, ctypes.byref(speed), 0)
-        self.f(0x03, 0, m, 0)
-        self.f(0x68, 0, ctypes.byref(lines), 0)
-        return {"speed": speed.value, "accel": list(m), "scroll": lines.value, "dbl": self.u.GetDoubleClickTime()}
+HTML = r"""<!doctype html><html lang="vi"><head><meta charset="utf-8">
+<link href="https://fonts.googleapis.com/css2?family=Bungee&family=Be+Vietnam+Pro:wght@400;700&display=swap" rel="stylesheet">
+<style>
+body{margin:0}
+.t{font-family:Bungee,Impact,sans-serif;font-weight:400;margin:0}
+.p{background:linear-gradient(160deg,rgba(62,10,6,.92),rgba(12,2,2,.94));clip-path:polygon(22px 0,100% 0,100% calc(100% - 22px),calc(100% - 22px) 100%,0 100%,0 22px);border-top:3px solid #ff5a14;border-bottom:3px solid #8c1407;padding:18px}
+button{font-family:Bungee,Impact,sans-serif;font-size:15px;min-height:48px;cursor:pointer;color:#ffe9c9;border:0;background:linear-gradient(#a3200b,#450703);clip-path:polygon(14px 0,100% 0,calc(100% - 14px) 100%,0 100%);transition:transform .08s,filter .15s}
+button:hover{filter:brightness(1.4)}
+button:active{transform:scale(.93);filter:brightness(2) saturate(1.4)}
+input{width:100%;accent-color:#ff7a18}
+.f{animation:f 1.3s ease-in-out infinite alternate;transform-origin:bottom;transform-box:fill-box}
+.r{animation:r 14s linear infinite;transform-origin:center;transform-box:fill-box}
+@keyframes f{to{transform:scaleY(1.22) skewX(5deg)}}
+@keyframes r{to{transform:rotate(360deg)}}
+.bot{position:absolute;left:0;top:0;width:210px;display:flex;flex-direction:column;align-items:center;gap:6px;pointer-events:none;z-index:8;translate:20px 830px;animation:w 40s linear infinite}
+@keyframes w{0%,100%{translate:20px 830px}30%{translate:1055px 830px}50%{translate:1060px 420px}65%{translate:1040px 70px}80%{translate:520px 70px}90%{translate:10px 420px}}
+.b{animation:b .5s ease-in-out infinite alternate}
+@keyframes b{to{transform:translateY(-6px) rotate(4deg)}}
+.c:hover{translate:0 -8px}
+.z{position:absolute;left:0;top:0;pointer-events:none;z-index:9;opacity:0;animation:z .7s ease-out}
+.k{animation:k .35s linear}.k2{animation:k2 .35s linear}@keyframes k2{50%{translate:2px -1px}}
+.e{position:absolute;bottom:0;width:6px;height:6px;border-radius:50%;background:#ffb01f;box-shadow:0 0 12px #ff4a0a;opacity:0;animation:e 4s linear infinite}
+@keyframes z{0%,35%{opacity:1}20%{opacity:.35}100%{opacity:0}}
+@keyframes k{50%{translate:-2px 1px}}
+@keyframes e{10%{opacity:1}100%{transform:translate(40px,-700px);opacity:0}}
+@media (prefers-reduced-motion:reduce){.z,.e{display:none}.k,.k2,.f,.r,.b,.bot{animation:none}button{transition:none}}
+</style><style>html,body{height:100%;overflow:hidden;background:#050000}body{margin:0;color:#ffe9c9;font-family:'Be Vietnam Pro',Arial,sans-serif}#host{width:1280px;margin:0 auto}</style></head><body><div id="host"></div><template id="t">
+<div class="{{shake}}" style="position:relative;overflow:hidden;width:1280px;height:1000px;background:radial-gradient(ellipse at 50% 55%,#6b1205,#1a0302 55%,#050000);color:#ffe9c9;font-family:'Be Vietnam Pro',Arial,sans-serif">
+<svg aria-hidden="true" width="1280" height="230" viewBox="0 0 1280 230" style="position:absolute;left:0;bottom:0">
+<path class="f" fill="#8c1407" d="M0 230V120Q60 150 70 40Q110 140 170 110Q190 60 230 20Q225 120 300 130Q360 120 370 50Q420 150 500 120Q540 90 540 30Q600 130 680 120Q730 100 750 20Q770 130 860 130Q920 100 920 40Q970 140 1060 110Q1100 80 1100 10Q1140 130 1210 120Q1260 100 1280 50V230Z"/>
+<path class="f" style="animation-delay:-.6s" fill="#ff4a0a" d="M0 230V170Q50 180 90 100Q100 190 200 170Q250 150 260 90Q310 200 420 170Q470 150 480 100Q520 200 640 180Q700 160 720 90Q740 190 850 175Q910 160 940 100Q970 200 1080 170Q1140 150 1150 90Q1190 190 1280 140V230Z"/>
+<path class="f" style="animation-delay:-.3s" fill="#ffb01f" d="M0 230V205Q80 210 130 160Q160 220 300 205Q350 195 380 150Q420 225 560 210Q620 200 640 160Q680 225 800 210Q860 200 880 155Q920 225 1040 210Q1100 200 1120 160Q1170 220 1280 200V230Z"/></svg>
+<sc-if value="{{za}}"><svg class="z" aria-hidden="true" width="1280" height="820" viewBox="0 0 1280 820"><g fill="none" style="filter:drop-shadow(0 0 5px #7cc8ff)">
+<path stroke="#fff" stroke-width="2.5" d="M510 210L540 245L525 255L560 290M770 215L738 248L755 260L720 292M505 450L540 430L535 415L565 400M775 455L742 432L750 418L715 402"/>
+<path stroke="#bfe4ff" stroke-width="1.5" d="M540 245L570 250L578 270M738 248L712 250L702 272M540 430L548 455M742 432L732 458"/></g></svg></sc-if><sc-if value="{{zb}}"><svg class="z" aria-hidden="true" width="1280" height="820" viewBox="0 0 1280 820"><g fill="none" style="filter:drop-shadow(0 0 5px #7cc8ff)">
+<path stroke="#fff" stroke-width="2.5" d="M510 210L540 245L525 255L560 290M770 215L738 248L755 260L720 292M505 450L540 430L535 415L565 400M775 455L742 432L750 418L715 402"/>
+<path stroke="#bfe4ff" stroke-width="1.5" d="M540 245L570 250L578 270M738 248L712 250L702 272M540 430L548 455M742 432L732 458"/></g></svg></sc-if>
+<i class="e" aria-hidden="true" style="left:60px;animation-delay:-0s"></i><i class="e" aria-hidden="true" style="left:210px;animation-delay:-1.7s"></i><i class="e" aria-hidden="true" style="left:370px;animation-delay:-3.1s"></i><i class="e" aria-hidden="true" style="left:520px;animation-delay:-0.8s"></i><i class="e" aria-hidden="true" style="left:700px;animation-delay:-2.4s"></i><i class="e" aria-hidden="true" style="left:860px;animation-delay:-3.6s"></i><i class="e" aria-hidden="true" style="left:990px;animation-delay:-1.2s"></i><i class="e" aria-hidden="true" style="left:1150px;animation-delay:-2.9s"></i>
+<div style="position:relative;box-sizing:border-box;height:1000px;padding:24px 28px;display:flex;flex-direction:column;gap:18px">
+<div style="display:flex;justify-content:space-between;align-items:center">
+<h1 class="t" style="font-size:32px;color:#ffb01f;text-shadow:0 4px 0 #8c1407,0 0 26px #ff3c00">PHAN NHẤT DINH BOOSTER</h1>
+<div style="display:flex;gap:8px"><button onClick="{{back}}" style="width:150px">Đổi hệ máy</button><button onClick="{{zap}}" style="width:150px">Tổng quan</button><button onClick="{{zap}}" style="width:150px">Ép xung</button><button onClick="{{zap}}" style="width:150px">Dọn máy</button></div></div>
+<div style="display:grid;grid-template-columns:320px 1fr 320px;gap:20px">
+<div class="p" style="display:flex;flex-direction:column;gap:14px;height:540px;box-sizing:border-box"><h2 class="t" style="font-size:18px;color:#ff8a2a">Máy của bạn</h2>
+<sc-for list="{{info}}" as="i"><div><div style="font-size:13px;color:#e09a7c">{{i.k}}</div><div style="font-weight:700;font-size:17px">{{i.v}}</div></div></sc-for></div>
+<div style="display:flex;flex-direction:column;align-items:center;gap:6px">
+<div style="position:relative;width:460px;height:460px">
+<svg aria-hidden="true" width="460" height="460" viewBox="0 0 460 460">
+<path fill="#c9a27a" stroke="#3a0a04" stroke-width="4" d="M120 130C50 120 20 70 40 8C55 60 100 70 165 90ZM340 130C410 120 440 70 420 8C405 60 360 70 295 90Z"/>
+<circle class="r" cx="230" cy="250" r="190" fill="none" stroke="#ff5a14" stroke-width="10" stroke-dasharray="60 14 8 14"/>
+<circle cx="230" cy="250" r="168" fill="none" stroke="#ffb01f" stroke-width="3"/>
+<circle class="r" style="animation-direction:reverse" cx="230" cy="250" r="154" fill="none" stroke="#b3190a" stroke-width="12" stroke-dasharray="3 21"/></svg>
+<button onClick="{{boost}}" style="position:absolute;left:95px;top:115px;width:270px;height:270px;border-radius:50%;clip-path:none;font-size:38px;line-height:1.2;background:radial-gradient(circle at 50% 65%,#ffd23a,#ff4a0a 35%,#8c1407 65%,#1a0201);box-shadow:0 0 {{glow}}px #ff3c00,inset 0 0 40px #2a0200;text-shadow:0 3px 0 #3a0500">{{label}}</button></div>
+<div role="status" style="font-weight:700;font-size:18px;color:#ffd23a">{{status}}</div></div>
+<div class="p" style="display:flex;flex-direction:column;gap:14px;height:540px;box-sizing:border-box"><h2 class="t" style="font-size:18px;color:#ff8a2a">{{gpuName}}</h2>
+<div style="display:flex;justify-content:space-between"><sc-for list="{{gauges}}" as="g"><div style="display:flex;flex-direction:column;align-items:center;gap:6px"><div style="width:84px;height:84px;border-radius:50%;background:conic-gradient(#ff7a18 {{g.p}}%,#3a0a06 0);display:flex;align-items:center;justify-content:center"><div class="t" style="width:66px;height:66px;border-radius:50%;background:#150302;display:flex;align-items:center;justify-content:center;font-size:17px">{{g.v}}</div></div><span style="font-size:13px">{{g.k}}</span></div></sc-for></div>
+<label>Xung CPU <b>+{{cpu}} MHz</b><input type="range" min="0" max="500" step="25" value="{{cpu}}" onInput="{{setCpu}}"></label>
+<label>Xung nhân GPU <b>+{{core}} MHz</b><input type="range" min="0" max="200" step="5" value="{{core}}" onInput="{{setCore}}"></label>
+<label>Tốc độ quạt <b>{{fan}}%</b><input type="range" min="30" max="100" value="{{fan}}" onInput="{{setFan}}"></label>
+<button onClick="{{zap}}">Áp dụng ép xung</button>
+<div style="font-size:13px;color:#ffb59a">Xung CPU, GPU và quạt: chỉnh thật trong MSI Afterburner.</div></div></div>
+<div style="display:grid;grid-template-columns:repeat(5,1fr);gap:8px;margin-top:6px"><button onClick="{{zap}}">Dọn RAM</button><button onClick="{{zap}}">Dọn file rác</button><button onClick="{{zap}}">Tắt app ngầm</button><button onClick="{{zap}}">Chế độ game</button><button onClick="{{zap}}">Khôi phục gốc</button></div>
+<div style="height:170px;box-sizing:border-box;background:rgba(3,0,0,.93);border:1px solid #ff5a14;border-radius:8px;box-shadow:0 0 24px #a3200b;font-family:Consolas,monospace;font-size:14px;overflow:hidden">
+<div style="background:#3a0a05;padding:6px 14px;font-weight:700">C:\PhanNhatDinh&gt; CMD theo dõi{{mode}}</div>
+<div role="log" style="padding:8px 14px;color:#7dff9a;line-height:1.6"><sc-for list="{{logs}}" as="l"><div>{{l.t}}</div></sc-for><div style="color:#ffd23a">&gt; _</div></div></div>
 
-    def write(self, s):
-        ok = [self.f(0x71, 0, ctypes.c_void_p(s["speed"]), 3),
-              self.f(0x04, 0, (ctypes.c_int * 3)(*s["accel"]), 3),
-              self.f(0x69, s["scroll"], None, 3),
-              self.u.SetDoubleClickTime(s["dbl"])]
-        if not all(ok):
-            raise OSError("Windows từ chối một số cài đặt")
-
-class Demo:
-    """Chạy thử giao diện: không đụng vào máy."""
-    def __init__(self):
-        self.s = {"speed": 10, "accel": [6, 10, 1], "scroll": 3, "dbl": 500}
-
-    def read(self):
-        return dict(self.s)
-
-    def write(self, s):
-        self.s = dict(s)
+</div></div>
+<sc-if value="{{overlay}}"><div style="position:absolute;inset:0;z-index:20;overflow:hidden;background:radial-gradient(circle at 50% 45%,#7a1605,#1a0302 50%,#040000)">
+<div style="position:absolute;left:0;bottom:0"><svg aria-hidden="true" width="1280" height="230" viewBox="0 0 1280 230" style="position:absolute;left:0;bottom:0">
+<path class="f" fill="#8c1407" d="M0 230V120Q60 150 70 40Q110 140 170 110Q190 60 230 20Q225 120 300 130Q360 120 370 50Q420 150 500 120Q540 90 540 30Q600 130 680 120Q730 100 750 20Q770 130 860 130Q920 100 920 40Q970 140 1060 110Q1100 80 1100 10Q1140 130 1210 120Q1260 100 1280 50V230Z"/>
+<path class="f" style="animation-delay:-.6s" fill="#ff4a0a" d="M0 230V170Q50 180 90 100Q100 190 200 170Q250 150 260 90Q310 200 420 170Q470 150 480 100Q520 200 640 180Q700 160 720 90Q740 190 850 175Q910 160 940 100Q970 200 1080 170Q1140 150 1150 90Q1190 190 1280 140V230Z"/>
+<path class="f" style="animation-delay:-.3s" fill="#ffb01f" d="M0 230V205Q80 210 130 160Q160 220 300 205Q350 195 380 150Q420 225 560 210Q620 200 640 160Q680 225 800 210Q860 200 880 155Q920 225 1040 210Q1100 200 1120 160Q1170 220 1280 200V230Z"/></svg></div><i class="e" aria-hidden="true" style="left:60px;animation-delay:-0s"></i><i class="e" aria-hidden="true" style="left:210px;animation-delay:-1.7s"></i><i class="e" aria-hidden="true" style="left:370px;animation-delay:-3.1s"></i><i class="e" aria-hidden="true" style="left:520px;animation-delay:-0.8s"></i><i class="e" aria-hidden="true" style="left:700px;animation-delay:-2.4s"></i><i class="e" aria-hidden="true" style="left:860px;animation-delay:-3.6s"></i><i class="e" aria-hidden="true" style="left:990px;animation-delay:-1.2s"></i><i class="e" aria-hidden="true" style="left:1150px;animation-delay:-2.9s"></i>
+<div style="position:relative;height:100%;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:28px">
+<h1 class="t" style="font-size:56px;color:#ffb01f;text-shadow:0 5px 0 #8c1407,0 0 40px #ff3c00;text-align:center">PHAN NHẤT DINH<br><span style="color:#fff3e0;font-size:34px;letter-spacing:14px">BOOSTER</span></h1>
+<sc-if value="{{picking}}"><div style="font-size:20px;font-weight:700">Chọn hệ máy của bạn</div>
+<div style="display:flex;gap:44px"><button class="c" onClick="{{win}}" style="width:340px;height:300px;clip-path:none;border-radius:24px;border:3px solid #ff6a14;background:linear-gradient(170deg,#3a0d08,#0b0202);box-shadow:0 0 34px #ff6a14;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:16px">
+<svg aria-hidden="true" width="130" height="100" viewBox="0 0 130 100" fill="none" stroke="#ff6a14" stroke-width="5" stroke-linejoin="round"><rect x="14" y="8" width="102" height="66" rx="6"/><path d="M65 74V90M40 92H90M70 20L52 44H64L58 64L80 36H67Z"/></svg>
+<span style="font-size:32px">WINDOWS</span><span style="font:14px 'Be Vietnam Pro',Arial,sans-serif">Dùng chính · tối ưu máy thật</span></button><button class="c" onClick="{{mac}}" style="width:340px;height:300px;clip-path:none;border-radius:24px;border:3px solid #7cc8ff;background:linear-gradient(170deg,#3a0d08,#0b0202);box-shadow:0 0 34px #7cc8ff;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:16px">
+<svg aria-hidden="true" width="130" height="100" viewBox="0 0 130 100" fill="none" stroke="#7cc8ff" stroke-width="5" stroke-linejoin="round"><rect x="22" y="14" width="86" height="60" rx="6"/><path d="M8 88H122L108 74H22ZM50 44L61 55L82 32"/></svg>
+<span style="font-size:32px">MAC</span><span style="font:14px 'Be Vietnam Pro',Arial,sans-serif">Chế độ test app · không đổi máy</span></button></div></sc-if>
+<sc-if value="{{loading}}"><div style="position:relative;width:300px;height:300px;display:flex;align-items:center;justify-content:center">
+<svg class="r" aria-hidden="true" width="300" height="300" viewBox="0 0 300 300" style="position:absolute;inset:0" fill="none"><circle cx="150" cy="150" r="138" stroke="#ff5a14" stroke-width="9" stroke-dasharray="70 18 10 18"/><circle cx="150" cy="150" r="118" stroke="#7cc8ff" stroke-width="2" stroke-dasharray="40 100"/></svg>
+<div style="width:210px;height:210px;border-radius:50%;background:conic-gradient(#ffd23a {{pct}}%,#3a0a06 0);box-shadow:0 0 70px #ff3c00;display:flex;align-items:center;justify-content:center"><div class="t" style="width:180px;height:180px;border-radius:50%;background:#140201;display:flex;align-items:center;justify-content:center;font-size:48px;color:#ffd23a">{{pct}}%</div></div></div>
+<div role="status" class="t" style="font-size:20px">{{step}}</div>
+<div style="display:flex;gap:14px"><sc-for list="{{checks}}" as="c"><div style="width:150px;padding:12px;text-align:center;border-radius:12px;background:#170302;border:2px solid {{c.col}}"><div style="font-weight:700">{{c.k}}</div><div style="font-size:13px;color:{{c.col}}">{{c.t}}</div></div></sc-for></div></sc-if></div></div></sc-if>
+<div class="bot">
+<div style="background:#fff3e0;color:#2a0500;border-radius:14px;padding:8px 12px;font-size:13px;font-weight:700;text-align:center">{{tip}}</div>
+<svg class="b" role="img" aria-label="Robot hướng dẫn" width="76" height="86" viewBox="0 0 76 86">
+<path d="M38 14V5" stroke="#ffb01f" stroke-width="3"/><circle cx="38" cy="5" r="5" fill="#ff4a0a"/>
+<rect x="8" y="14" width="60" height="44" rx="20" fill="#f4f0ea" stroke="#ff7a18" stroke-width="3"/>
+<rect x="16" y="23" width="44" height="26" rx="12" fill="#1a0806"/>
+<circle cx="28" cy="34" r="5" fill="#5fe8ff"/><circle cx="48" cy="34" r="5" fill="#5fe8ff"/>
+<path d="M32 42Q38 47 44 42" fill="none" stroke="#5fe8ff" stroke-width="2.5"/>
+<circle cx="21" cy="42" r="3" fill="#ff8a9a"/><circle cx="55" cy="42" r="3" fill="#ff8a9a"/>
+<rect x="20" y="60" width="36" height="18" rx="9" fill="#f4f0ea" stroke="#ff7a18" stroke-width="3"/>
+<circle cx="28" cy="80" r="6" fill="#ff7a18"/><circle cx="48" cy="80" r="6" fill="#ff7a18"/></svg></div>
+</template><script>
+const S={screen:'pick',pct:0,n:0,on:false,cpu:100,core:50,fan:60,i:0,info:[],gpu:'Card đồ họa',test:false,live:null,logs:[]};
+let api,load,ups=[],H={};
+addEventListener('pywebviewready',()=>api=pywebview.api);
+const set=o=>{Object.assign(S,o);const v=vals();ups.forEach(f=>f(v))};
+const get=(v,p)=>p.split('.').reduce((o,k)=>o&&o[k],v);
+const fill=(t,v)=>t.replace(/\{\{([\w.]+)\}\}/g,(_,p)=>get(v,p)??'');
+function bind(n,u){
+ if(n.nodeType===3){const t=n.textContent;if(t.includes('{{'))u.push(v=>{const x=fill(t,v);if(n.textContent!==x)n.textContent=x});return}
+ if(n.nodeType!==1)return;
+ const key=a=>(n.getAttribute(a)||'').replace(/[{}]/g,'');
+ if(n.localName==='sc-if'){const k=key('value');u.push(v=>n.style.display=v[k]?'contents':'none')}
+ else if(n.localName==='sc-for'){const k=key('list'),as=n.getAttribute('as'),kids=[...n.childNodes];let last;n.textContent='';n.style.display='contents';
+  u.push(v=>{const j=JSON.stringify(v[k]);if(j===last)return;last=j;n.textContent='';for(const item of v[k]){const own=[];for(const c of kids){const d=c.cloneNode(true);bind(d,own);n.append(d)}own.forEach(f=>f({...v,[as]:item}))}});return}
+ else for(const a of [...n.attributes]){if(!a.value.includes('{{'))continue;const name=a.name,t=a.value;
+  if(name.startsWith('on')){const k=key(name);n.removeAttribute(name);n.addEventListener(name.slice(2),e=>H[k](e))}
+  else u.push(v=>{const x=fill(t,v);if(n.getAttribute(name)!==x){n.setAttribute(name,x);if(name==='value')n.value=x}})}
+ [...n.childNodes].forEach(c=>bind(c,u))}
+const log=t=>set({logs:[...S.logs,{t:'['+new Date().toLocaleTimeString('vi-VN')+'] '+t}].slice(-4)});
+const act=async f=>{try{log(await f())}catch(e){log('Lỗi: '+e)}};
+async function start(os){if(!api){alert('App chưa sẵn sàng, bấm lại sau giây lát');return}
+ set({screen:'load',pct:0,on:false});clearInterval(load);load=setInterval(()=>S.pct<90&&set({pct:S.pct+2}),60);
+ try{const i=await api.info(os);clearInterval(load);set({pct:100,test:i.test,gpu:i.gpu,live:null,info:i.rows.map(([k,v])=>({k,v}))});
+  log(i.test?'Chế độ TEST: không thay đổi máy':'[OK] Đã đọc cấu hình máy');setTimeout(()=>set({screen:'main'}),600)}
+ catch(e){clearInterval(load);set({screen:'pick'});alert('Lỗi đọc máy: '+e)}}
+async function closeApps(){const list=await api.apps();const d=document.createElement('dialog');d.style.cssText='background:#1c0504;color:#ffe9c9;border:2px solid #ff5a14;border-radius:14px;padding:20px';
+ d.append('Chọn app muốn tắt (nhớ lưu việc trước):');
+ for(const[name,mb]of list){const l=document.createElement('label'),c=document.createElement('input');l.style.display='block';c.type='checkbox';c.value=name;c.style.width='auto';l.append(c,' '+name+' ('+mb+' MB)');d.append(l)}
+ for(const[text,go]of[['Tắt app đã chọn',1],['Hủy',0]]){const b=document.createElement('button');b.textContent=text;b.style.cssText='margin:10px 8px 0 0;padding:0 20px';
+  b.onclick=()=>{if(go)act(()=>api.close_apps([...d.querySelectorAll(':checked')].map(c=>c.value)));d.remove()};d.append(b)}
+ document.body.append(d);d.showModal()}
+const slide=k=>e=>set({[k]:e.target.value});
+H={win:()=>start('win'),mac:()=>start('mac'),back:()=>{set({n:S.n+1,screen:'pick'})},setCpu:slide('cpu'),setCore:slide('core'),setFan:slide('fan'),
+ boost:()=>{set({n:S.n+1});act(async()=>{const r=await api.boost(!S.on);if(/^(Đã|TEST)/.test(r))set({on:!S.on});return r})},
+ zap:e=>{const t=e.currentTarget.textContent.trim();set({n:S.n+1});
+  if(t==='Tổng quan')act(async()=>{const i=await api.info(S.test?'mac':'win');set({gpu:i.gpu,info:i.rows.map(([k,v])=>({k,v}))});return 'Đã quét lại máy'});
+  else if(t==='Ép xung')act(()=>api.afterburner());
+  else if(t==='Áp dụng ép xung'){log('Mức muốn đặt: CPU +'+S.cpu+', GPU +'+S.core+' MHz, quạt '+S.fan+'% (chưa áp vào máy)');act(()=>api.afterburner())}
+  else if(t==='Tắt app ngầm')closeApps().catch(x=>log('Lỗi: '+x));
+  else if(t==='Khôi phục gốc')act(async()=>{const r=await api.restore();set({on:false});return r});
+  else act(()=>api[{'Dọn máy':'clean','Dọn file rác':'clean','Dọn RAM':'free_ram','Chế độ game':'game_mode'}[t]]())}};
+function vals(){const s=S,g=s.live&&s.live.nv,num=x=>isNaN(+x)?null:+x;
+ const gauge=(k,x,u)=>({k,v:x==null?'--':Math.round(x)+u,p:x||0});
+ return{...H,info:s.info,gpuName:s.gpu,mode:s.test?' · CHẾ ĐỘ TEST':'',logs:s.logs,cpu:s.cpu,core:s.core,fan:s.fan,
+ gauges:[gauge('Nhiệt GPU',g&&num(g['temperature.gpu']),'°'),gauge('Tải GPU',g&&num(g['utilization.gpu']),'%'),gauge('Tải CPU',s.live&&s.live.cpu,'%')],
+ overlay:s.screen!=='main',picking:s.screen==='pick',loading:s.screen==='load',pct:s.pct,
+ step:s.pct<30?'Đang nhận diện CPU...':s.pct<60?'Đang đọc card đồ họa...':s.pct<90?'Đang kiểm tra RAM và ổ cứng...':'Hoàn tất, đang vào app...',
+ checks:[['CPU',30],['Card đồ họa',60],['RAM',75],['Ổ cứng',90]].map(([k,at])=>s.pct>=at?{k,t:'Đã đọc',col:'#7dff9a'}:{k,t:'Đang chờ',col:'#c98a6a'}),
+ za:s.n%2===1,zb:s.n>0&&s.n%2===0,shake:s.n===0?'':s.n%2?'k':'k2',glow:s.on?120:45,label:s.on?'ĐANG MAX':'TĂNG TỐC',
+ status:s.on?'Đã bật hiệu năng cao':'Bấm lõi lửa để tăng hiệu năng',
+ tip:['Xin chào! Mình là Bé Lửa','Bấm lõi lửa để tăng tốc','Bên trái là thông tin máy','Khung CMD ghi lại hoạt động','Khôi phục gốc để trả về như cũ'][s.i%5]}}
+const host=document.getElementById('host');
+host.append(document.getElementById('t').content.cloneNode(true));bind(host,ups);set({});
+const fit=()=>host.style.zoom=Math.min(innerWidth/1280,innerHeight/1000);addEventListener('resize',fit);fit();
+setInterval(()=>set({i:S.i+1}),3000);
+let busy=false;setInterval(async()=>{if(busy||!api||S.screen!=='main')return;busy=true;try{set({live:await api.stats()})}finally{busy=false}},2000);
+</script></body></html>"""
 
 class Api:
     def __init__(self):
-        self._dev, self._demo, self._orig = Demo(), True, None
+        self.test = not WIN
+        self.old_plan = None
+        self.changed_power = False
 
-    def choose(self, system):
-        self._demo = not (system == "win" and os.name == "nt")
-        self._dev = Demo() if self._demo else Win()
-        self._orig = self._dev.read()
-        if not self._demo:
-            if BACKUP.exists():
-                self._orig = json.loads(BACKUP.read_text("utf-8"))
-            else:
-                BACKUP.parent.mkdir(parents=True, exist_ok=True)
-                BACKUP.write_text(json.dumps(self._orig), "utf-8")
-        return self._state("Chế độ thử, không đổi máy" if self._demo else "Đã liên kết Windows, đã lưu cài đặt gốc")
+    def info(self, os_choice):
+        self.test = os_choice == "mac" or not WIN
+        cpu = ps("(Get-CimInstance Win32_Processor).Name") or (run("sysctl", "-n", "machdep.cpu.brand_string")[1] if sys.platform == "darwin" else "") or (run("sysctl", "-n", "machdep.cpu.brand_string")[1] if sys.platform == "darwin" else "") or platform.processor() or platform.machine()
+        d = psutil.disk_usage(os.path.abspath(os.sep))
+        rows = [["Hệ điều hành", f"{platform.system()} {platform.release()}"], ["CPU", cpu],
+                ["Số nhân / luồng", f"{psutil.cpu_count(False)} / {psutil.cpu_count()}"],
+                ["RAM", f"{psutil.virtual_memory().total / 2**30:.1f} GB"],
+                ["Ổ đĩa hệ thống", f"trống {d.free / 2**30:.0f} / {d.total / 2**30:.0f} GB"]]
+        if WIN:
+            rows.append(["Mainboard", ps("(Get-CimInstance Win32_BaseBoard).Product")])
+        gpu = ps("(Get-CimInstance Win32_VideoController).Name -join ', '")
+        if sys.platform == "darwin":
+            gpu = ", ".join(re.findall(r"Chipset Model: (.+)", run("system_profiler", "SPDisplaysDataType")[1]))
+        if sys.platform == "darwin":
+            gpu = ", ".join(re.findall(r"Chipset Model: (.+)", run("system_profiler", "SPDisplaysDataType")[1]))
+        return {"rows": rows, "gpu": gpu or "Không đọc được tên card", "test": self.test}
 
-    def mice(self):
-        return find_mice()
+    def stats(self):
+        return {"cpu": psutil.cpu_percent(), "ram": psutil.virtual_memory().percent, "nv": nvidia()}
 
-    def profile(self, data=None):
-        """Có data thì lưu hồ sơ riêng, không thì đọc lại."""
-        if data:
-            PROFILE.parent.mkdir(parents=True, exist_ok=True)
-            PROFILE.write_text(json.dumps(data), "utf-8")
-        return json.loads(PROFILE.read_text("utf-8")) if PROFILE.exists() else None
+    def boost(self, on):
+        if self.test:
+            return "TEST: mô phỏng " + ("bật" if on else "tắt") + " hiệu năng cao"
+        if on:
+            m = re.search(r"[0-9a-f-]{36}", run("powercfg", "/getactivescheme")[1])
+            if m and m[0] != HIGH:
+                self.old_plan = m[0]
+            ok, msg = run("powercfg", "/setactive", HIGH)
+            return "Đã bật chế độ High performance" if ok else "Máy này không bật được High performance: " + msg
+        if not self.old_plan:
+            return "Không có chế độ nguồn cũ để trả về"
+        ok, msg = run("powercfg", "/setactive", self.old_plan)
+        return "Đã trả về chế độ nguồn cũ" if ok else msg
 
-    def apply(self, speed, accel, scroll, dbl):
-        new = {"speed": max(1, min(20, int(speed))), "accel": [6, 10, 1] if accel else [0, 0, 0],
-               "scroll": max(1, min(20, int(scroll))), "dbl": max(200, min(900, int(dbl)))}
-        return self._write(new, "Đã áp dụng")
+    def free_ram(self):
+        if self.test:
+            return "TEST: không dọn RAM"
+        k, p, n = ctypes.windll.kernel32, ctypes.windll.psapi, 0
+        k.OpenProcess.restype = ctypes.c_void_p
+        p.EmptyWorkingSet.argtypes = k.CloseHandle.argtypes = [ctypes.c_void_p]
+        for pid in psutil.pids():
+            h = k.OpenProcess(0x1100, False, pid)
+            if h:
+                n += bool(p.EmptyWorkingSet(h))
+                k.CloseHandle(h)
+        return f"Đã thu gọn bộ nhớ của {n} tiến trình (tác dụng tạm thời)"
+
+    def clean(self):
+        if self.test:
+            return "TEST: không xóa file"
+        size = count = 0
+        limit = time.time() - 86400
+        for root, dirs, files in os.walk(tempfile.gettempdir()):
+            dirs[:] = [x for x in dirs if not os.path.islink(os.path.join(root, x))
+                       and not (hasattr(os.path, "isjunction") and os.path.isjunction(os.path.join(root, x)))]
+            for f in files:
+                path = os.path.join(root, f)
+                try:
+                    st = os.stat(path, follow_symlinks=False)
+                    if st.st_mtime < limit:
+                        os.remove(path)
+                        size += st.st_size
+                        count += 1
+                except OSError:
+                    pass
+        return f"Đã xóa {count} file tạm, giải phóng {size / 2**20:.1f} MB"
+
+    def apps(self):
+        me = psutil.Process().username()
+        skip = {"explorer.exe", "python.exe", "pythonw.exe", "dwm.exe", "msedgewebview2.exe",
+                "sihost.exe", "taskhostw.exe", "ctfmon.exe", "svchost.exe"}
+        found = {}
+        for p in psutil.process_iter(["name", "username", "memory_info"]):
+            i = p.info
+            if i["username"] == me and i["memory_info"] and i["name"] and i["name"].lower() not in skip:
+                found[i["name"]] = found.get(i["name"], 0) + i["memory_info"].rss
+        return [[n, round(m / 2**20)] for n, m in sorted(found.items(), key=lambda x: -x[1])[:10]]
+
+    def close_apps(self, names):
+        if self.test:
+            return "TEST: không tắt app"
+        me, n = psutil.Process().username(), 0
+        for p in psutil.process_iter(["name", "username"]):
+            if p.info["name"] in names and p.info["username"] == me and p.pid != os.getpid():
+                try:
+                    p.terminate()
+                    n += 1
+                except psutil.Error:
+                    pass
+        return f"Đã yêu cầu tắt {n} tiến trình"
+
+    def game_mode(self):
+        if self.test:
+            return "TEST: không đổi Game Mode"
+        ok, msg = run("reg", "add", r"HKCU\Software\Microsoft\GameBar", "/v", "AutoGameModeEnabled",
+                      "/t", "REG_DWORD", "/d", "1", "/f")
+        return "Đã bật Game Mode của Windows" if ok else msg
+
+    def power(self, watts):
+        if self.test:
+            return f"TEST: mô phỏng giới hạn điện {watts} W"
+        g = nvidia()
+        if not g:
+            return "Chỉ hỗ trợ card NVIDIA"
+        try:
+            w = max(float(g["power.min_limit"]), min(float(watts), float(g["power.max_limit"])))
+        except ValueError:
+            return "Card này không cho chỉnh giới hạn điện"
+        ok, msg = run("nvidia-smi", "-pl", f"{w:.0f}")
+        self.changed_power |= ok
+        return f"Giới hạn điện card: {w:.0f} W" if ok else "Không chỉnh được (chạy bằng quyền Admin): " + msg
+
+    def afterburner(self):
+        if self.test:
+            return "TEST: không mở phần mềm ép xung"
+        path = os.path.join(os.environ.get("ProgramFiles(x86)", ""), "MSI Afterburner", "MSIAfterburner.exe")
+        if not os.path.exists(path):
+            return "Chưa cài MSI Afterburner. Cài rồi bấm lại."
+        os.startfile(path)
+        return "Đã mở MSI Afterburner"
 
     def restore(self):
-        return self._write(self._orig, "Đã trở về ban đầu")
-
-    def _write(self, s, msg):
-        try:
-            self._dev.write(s)
-        except Exception as e:
-            msg = f"Lỗi: {e}"
-        return self._state(msg)
-
-    def _state(self, msg):
-        now = self._dev.read()
-        show = lambda k, v: ("Bật" if v[2] else "Tắt") if k == "accel" else v
-        rows = [[NAMES[k], show(k, self._orig[k]), show(k, now[k])] for k in NAMES if now[k] != self._orig[k]]
-        return {"now": now, "rows": rows, "msg": msg, "demo": self._demo}
-
-HTML = r'''<!doctype html><html lang="vi"><head><meta charset="utf-8"><style>
-body{margin:0;overflow:hidden;background:#140807;color:#fff1e4;font-family:'Segoe UI',-apple-system,sans-serif;user-select:none}
-#app{position:fixed;width:1100px;height:700px;transform-origin:0 0;overflow:hidden}
-#app>*,.full{position:absolute;box-sizing:border-box}
-h1{left:28px;top:12px;margin:0;font-size:30px;color:#ff8a2a}
-.p{width:300px;background:#22100dee;border:1px solid #6b2a18;border-radius:6px 18px;padding:12px 18px;font-size:13px}
-.p h2{margin:0 0 6px;font-size:15px;color:#ffb347}.r{display:flex;justify-content:space-between;align-items:center;line-height:30px}.r b{color:#ffd9a0}
-input[type=range]{width:100%;accent-color:#ff6a1f}input[type=number]{width:80px;background:#140807;color:#fff;border:1px solid #6b2a18}
-button{cursor:pointer;font:600 14px inherit;color:#fff1e4;background:#22100d;border:1px solid #6b2a18;border-radius:6px 14px;padding:10px 18px}
-button.on,.big{background:#ff6a1f;color:#1a0704;font-weight:900}
-.full{inset:0;z-index:5;background:#140807f5;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:22px}
-.full[hidden]{display:none}
-.dot{width:14px;height:14px}.part{fill:#090404;stroke:#ffb347;stroke-width:2}.part.hit{fill:var(--led)}
-#t{position:absolute;width:38px;height:38px;border-radius:50%;background:radial-gradient(#fff 15%,#ff6a1f 20% 55%,#fff 60%,#ff2e2e 65%)}
-#app{background:radial-gradient(circle at 50% 45%,#4a140a,#140807 60%)}
-h1{background:linear-gradient(90deg,#ffd23f,#ff6a1f,#ff2e2e);-webkit-background-clip:text;color:transparent}h1 span{color:#fff1e4!important}
-.p{background:linear-gradient(160deg,#3a1a14e6,#1a0b09f2);border-color:#ff6a1f66;box-shadow:0 8px 22px #0008,inset 0 1px 0 #ffb34755}
-button:hover{filter:brightness(1.2)}.big{background:linear-gradient(#ffc247,#ff5a14)!important}
-#mouse{filter:drop-shadow(0 18px 14px #000a) drop-shadow(0 0 18px var(--led));transition:transform .12s}
-#name{left:345px;top:58px;width:410px;text-align:center;padding:6px;border:1px solid #ffb34766;border-radius:20px;background:#22100dcc;cursor:pointer;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;font-weight:700}
-.ember{width:5px;height:5px;border-radius:50%;background:#ffb347;top:690px;pointer-events:none;animation:up linear infinite}@keyframes up{to{transform:translate(30px,-620px);opacity:0}}
-</style></head><body><div id="app" style="--led:#ff6a1f">
-<svg width="1100" height="700" style="left:0;top:0"><circle cx="550" cy="330" r="230" fill="#ff5a14" opacity=".12"/><path d="M0 700V610L200 500 330 570 450 455H650L770 570 920 480 1100 600V700Z" fill="#2c100b"/><path d="M450 455H650L625 472 600 462 575 520 560 470 520 478 500 560 488 466Z" fill="#ff6a1f"/><path d="M0 668Q180 640 370 672T760 665T1100 660V700H0Z" fill="#ff4a0e"/></svg>
-<h1>PHAN NHẤT DINH <span style="color:#fff1e4">CHUỘT GTA5</span></h1>
-<div id="name">Đang tìm chuột...</div>
-<div style="right:28px;top:12px;display:flex;gap:8px"><button id="react">⚡ Phản xạ</button><button class="pf" data-v="8">Bắn súng</button><button class="pf" data-v="10">Lái xe</button><button class="pf" data-v="6">Sniper</button><button id="train" class="big">🎯 Sân tập aim</button></div>
-<div class="p" style="left:28px;top:80px"><h2>Độ nhạy chuột</h2>
-<div class="r"><span>Tốc độ con trỏ</span><b id="vs"></b></div><input id="speed" type="range" min="1" max="20">
-<div class="r"><span>Tăng tốc chuột</span><input id="accel" type="checkbox"></div>
-<div class="r"><span>Dòng mỗi nấc cuộn</span><b id="vc"></b></div><input id="scroll" type="range" min="1" max="20">
-<div class="r"><span>Thời gian click đúp (ms)</span><b id="vd"></b></div><input id="dbl" type="range" min="200" max="900" step="50"></div>
-<div class="p" style="left:28px;top:365px"><h2>eDPI</h2><div class="r">DPI chuột <input id="dpi" type="number" value="800"></div><div class="r">Sens GTA5 <input id="sens" type="number" value="30"></div><div class="r">eDPI <b id="edpi"></b></div></div>
-<div class="p" style="right:28px;top:80px"><h2>Đo chuột</h2><div class="r">Tần số (rê chuột nhanh)<b id="hz">-- Hz</b></div><div class="r">Click / giây<b id="cps">0</b></div><div class="r">Nghi lỗi click đúp<b id="bad">0 lần</b></div><div class="r">Click trái / giữa / phải<b id="count">0 / 0 / 0</b></div><div class="r">Quãng đường rê<b id="dist">0 px</b></div></div>
-<div class="p" style="right:28px;top:292px"><h2>Đèn chuột 3D</h2><div class="r" id="colors"></div></div>
-<svg id="mouse" width="300" height="390" viewBox="0 0 340 420" style="left:400px;top:96px">
-<defs><radialGradient id="m" cx=".35" cy=".28" r=".85"><stop offset="0" stop-color="#7a5048"/><stop offset=".55" stop-color="#2e1a18"/><stop offset="1" stop-color="#0c0605"/></radialGradient></defs>
-<ellipse cx="170" cy="385" rx="125" ry="24" fill="#ff5a14" opacity=".45"/>
-<path d="M170 28C250 28 278 100 270 185C263 250 290 278 270 335C250 385 205 392 170 392S90 385 70 335C50 278 77 250 70 185C62 100 90 28 170 28Z" fill="url(#m)" style="stroke:var(--led)" stroke-width="3"/>
-<path id="b0" class="part" d="M165 34C105 38 80 90 80 165Q125 185 165 178Z"/><path id="b2" class="part" d="M175 34C235 38 260 90 260 165Q215 185 175 178Z"/>
-<rect id="b1" class="part" x="154" y="65" width="32" height="72" rx="16"/>
-<path id="b4" class="part" d="M67 200 54 204V238L68 242Z"/><path id="b3" class="part" d="M69 248 56 252V284L72 286Z"/>
-<path d="M170 262 196 320 182 314 170 336 158 314 144 320Z" style="fill:var(--led)"/></svg>
-<button id="apply" class="big" style="left:400px;top:490px;width:300px;height:64px;font-size:22px;box-shadow:0 7px 0 #8c2405">ÁP DỤNG CÀI ĐẶT</button>
-<button id="undo" style="left:440px;top:575px;width:220px">↺ Trở về ban đầu</button>
-<button id="save" style="left:400px;top:632px;width:145px">💾 Lưu hồ sơ</button><button id="load" style="left:555px;top:632px;width:145px">📂 Nạp hồ sơ</button>
-<div id="rx" class="full" hidden></div>
-<div class="p" style="left:28px;top:530px;height:150px;overflow:auto"><h2>Đã chỉnh sửa</h2><div id="rows"></div></div>
-<div class="p" style="right:28px;top:400px;height:280px;overflow:auto;font-family:Consolas,monospace;white-space:pre-wrap"><h2>Nhật ký</h2><div id="log"></div></div>
-<div id="arena" class="full" hidden style="background:#140807;cursor:crosshair"><div id="t"></div><b id="score" style="position:absolute;top:16px"></b><button id="quit" style="position:absolute;right:20px;top:12px">Thoát</button></div>
-<div id="pick" class="full"><h1 style="position:static">Bạn đang dùng máy nào?</h1><div style="display:flex;gap:20px"><button class="big" data-os="win" style="width:240px;height:110px;font-size:24px">Windows<br><small>liên kết thật</small></button><button data-os="mac" style="width:240px;height:110px;font-size:24px">macOS<br><small>chỉ thử giao diện</small></button></div><span id="wait"></span></div>
-</div><script>
-const $=id=>document.getElementById(id), all=s=>document.querySelectorAll(s), app=$('app');
-const log=t=>$('log').append('> '+t+'\n');
-function show(){$('vs').textContent=$('speed').value+' / 20';$('vc').textContent=$('scroll').value;$('vd').textContent=$('dbl').value;
- $('edpi').textContent=$('dpi').value*$('sens').value}
-function render(s){const n=s.now;$('speed').value=n.speed;$('accel').checked=!!n.accel[2];$('scroll').value=n.scroll;$('dbl').value=n.dbl;show();
- $('rows').textContent=s.rows.length?s.rows.map(r=>`${r[0]}: ${r[1]} → ${r[2]}`).join('\n'):'Chưa thay đổi gì';$('rows').style.whiteSpace='pre';log(s.msg)}
-async function call(fn){try{render(await fn());return true}catch(e){log('Lỗi: '+e);$('wait').textContent='Lỗi: '+e;return false}}
-all('[data-os]').forEach(b=>b.onclick=async()=>{if(!window.pywebview?.api?.choose){$('wait').textContent='Đang kết nối, bấm lại sau 1 giây';return}
- if(await call(()=>pywebview.api.choose(b.dataset.os))){$('pick').hidden=true;scan()}});
-all('input').forEach(i=>i.oninput=show);
-$('apply').onclick=()=>call(()=>pywebview.api.apply($('speed').value,$('accel').checked,$('scroll').value,$('dbl').value));
-$('undo').onclick=()=>call(()=>pywebview.api.restore());
-all('.pf').forEach(b=>b.onclick=()=>{all('.pf').forEach(x=>x.classList.toggle('on',x===b));$('speed').value=b.dataset.v;$('accel').checked=false;show();log('Hồ sơ '+b.textContent+', bấm Áp dụng')});
-['#ff6a1f','#ffd23f','#ff2e2e','#38d6ff'].forEach(c=>{const b=document.createElement('button');b.style.cssText=`background:${c};width:44px;height:36px`;b.onclick=()=>app.style.setProperty('--led',c);$('colors').append(b)});
-let clicks=[],last=0,bad=0,times=[];
-addEventListener('mousedown',e=>{$('b'+e.button)?.classList.add('hit');if(e.button>2)e.preventDefault();
- if(e.button===0){const t=performance.now();if(t-last<60)$('bad').textContent=++bad+' lần';last=t;clicks.push(t)}});
-addEventListener('mouseup',e=>{$('b'+e.button)?.classList.remove('hit');if(e.button>2)e.preventDefault()});
-addEventListener('contextmenu',e=>e.preventDefault());
-addEventListener('wheel',()=>{$('b1').classList.add('hit');setTimeout(()=>$('b1').classList.remove('hit'),120)});
-addEventListener('pointermove',e=>(e.getCoalescedEvents?.().length?e.getCoalescedEvents():[e]).forEach(x=>times.push(x.timeStamp)));
-setInterval(()=>{const t=performance.now();clicks=clicks.filter(c=>t-c<1000);$('cps').textContent=clicks.length;
- times=times.filter(c=>t-c<500);if(times.length>10)$('hz').textContent=Math.round((times.length-1)*1000/(times.at(-1)-times[0]))+' Hz'},250);
-let hit=0,miss=0,end=0,timer;
-function move(){$('t').style.left=80+Math.random()*900+'px';$('t').style.top=80+Math.random()*540+'px'}
-function stop(){clearInterval(timer);end=0;$('t').hidden=true}
-$('train').onclick=()=>{hit=miss=0;end=Date.now()+30000;$('arena').hidden=false;$('t').hidden=false;move();clearInterval(timer);
- timer=setInterval(()=>{const left=Math.ceil((end-Date.now())/1000),acc=Math.round(hit*100/(hit+miss||1));
-  $('score').textContent=`Còn ${Math.max(left,0)} giây | Trúng ${hit} | Chính xác ${acc}%`;if(left<=0)stop()},100)};
-$('arena').onmousedown=e=>{if(!end||e.button||e.target.id==='quit')return;if(e.target.id==='t'){hit++;move()}else miss++};
-$('quit').onclick=()=>{stop();$('arena').hidden=true};
-function fit(){const k=Math.min(innerWidth/1100,innerHeight/700);app.style.transform=`scale(${k})`;app.style.left=(innerWidth-1100*k)/2+'px';app.style.top=(innerHeight-700*k)/2+'px'}
-addEventListener('resize',fit);fit();show();
-
-async function scan(){$('name').textContent='Đang tìm chuột...';try{const m=await pywebview.api.mice();
- $('name').textContent=m.length?'🖱 '+m.map(x=>x.filter(Boolean).join(' · ')).join('  |  '):'Không đọc được tên chuột (bấm để quét lại)';
- $('name').title=$('name').textContent}catch(e){log('Lỗi: '+e)}}
-$('name').onclick=scan;
-$('save').onclick=async()=>{await pywebview.api.profile({speed:$('speed').value,accel:$('accel').checked,scroll:$('scroll').value,dbl:$('dbl').value});log('Đã lưu hồ sơ của bạn')};
-$('load').onclick=async()=>{const d=await pywebview.api.profile();if(!d)return log('Chưa lưu hồ sơ nào');
- for(const k of['speed','scroll','dbl'])$(k).value=d[k];$('accel').checked=d.accel;show();log('Đã nạp hồ sơ, bấm Áp dụng')};
-const count=[0,0,0];let dist=0,prev;
-addEventListener('mousedown',e=>{if(e.button<3){count[e.button]++;$('count').textContent=count.join(' / ')}});
-addEventListener('pointermove',e=>{if(prev)dist+=Math.hypot(e.clientX-prev[0],e.clientY-prev[1]);prev=[e.clientX,e.clientY];$('dist').textContent=Math.round(dist)+' px';
- $('mouse').style.transform=`perspective(700px) rotateY(${(e.clientX/innerWidth-.5)*30}deg) rotateX(${(.5-e.clientY/innerHeight)*18}deg)`});
-let wait,go=0;const rx=$('rx');
-function arm(msg){go=0;rx.style.background='#3a0d08';rx.innerHTML=`<h1 style="position:static">${msg}</h1><span>Chờ màu xanh rồi click. Chuột phải để thoát.</span>`;
- clearTimeout(wait);wait=setTimeout(()=>{rx.style.background='#0f6b3c';go=performance.now()},1500+Math.random()*3000)}
-$('react').onclick=()=>{rx.hidden=false;arm('Sẵn sàng...')};
-rx.onmousedown=e=>{if(e.button===2){clearTimeout(wait);rx.hidden=true}else if(e.button===0)arm(go?Math.round(performance.now()-go)+' ms':'Sớm quá!')};
-for(let i=0;i<14;i++){const d=document.createElement('div');d.className='ember';d.style.cssText=`position:absolute;left:${(i*83+30)%1080}px;animation-duration:${6+i%5}s;animation-delay:-${i}s`;app.insertBefore(d,app.children[1])}
-</script></body></html>'''
+        out = [self.boost(False)]
+        g = nvidia()
+        if g and self.changed_power and not self.test:
+            out.append(self.power(g["power.default_limit"]))
+        return ". ".join(out)
 
 if __name__ == "__main__":
-    webview.create_window("PHAN NHẤT DINH - CHUỘT GTA5", html=HTML, js_api=Api(), width=1120, height=745)
+    webview.create_window("PHAN NHẤT DINH BOOSTER", html=HTML,
+                          js_api=Api(), width=1280, height=900, background_color="#080000")
     webview.start()
