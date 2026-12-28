@@ -1,6 +1,6 @@
 """PHAN NHẤT DINH X GTA5 WF - tối ưu Wi-Fi cho Windows 10/11 và macOS.
 Cài: pip install pywebview      Chạy: python pnd_wf.py"""
-import ctypes, json, os, re, shlex, socket, subprocess, sys, time
+import ctypes, functools, json, os, re, shlex, socket, subprocess, sys, time
 from pathlib import Path
 import webview
 
@@ -8,9 +8,14 @@ BACKUP = Path(os.getenv("APPDATA") or Path.home()) / "PhanNhatDinhWF" / "backup.
 NOWIN = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 POWER = "19cbb8fa-5279-450e-9fac-8a3d5fedd0c1 12bbebe6-58d6-4636-95bb-3217ef867c1a"
 
+def out_of(*cmd):
+    return subprocess.run(cmd, capture_output=True, text=True, errors="ignore",
+                          stdin=subprocess.DEVNULL, creationflags=NOWIN, timeout=30).stdout
+
 def run(*cmd):
     p = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8",
-                       errors="ignore", creationflags=NOWIN)
+                       errors="ignore", creationflags=NOWIN,
+                       stdin=subprocess.DEVNULL, timeout=60)
     if p.returncode:
         raise RuntimeError((p.stderr or p.stdout).strip()[:200])
     return p.stdout
@@ -33,7 +38,7 @@ def keep(key, value):
     data = load()
     if key not in data:
         data[key] = value
-        BACKUP.parent.mkdir(exist_ok=True)
+        BACKUP.parent.mkdir(parents=True, exist_ok=True)
         BACKUP.write_text(json.dumps(data), "utf-8")
 
 def adapter():
@@ -140,21 +145,23 @@ def undo(key, v):
     else:
         set_adv(*v)
 
+def summary(t, sent):
+    if not t:
+        return ["--", "--", "100 %"]
+    jit = sum(abs(a - b) for a, b in zip(t, t[1:])) / max(len(t) - 1, 1)
+    return [f"{round(sum(t)/len(t))} ms", f"{round(jit)} ms", f"{round((sent-len(t))*100/sent)} %"]
+
 class Api:
     def windows(self):
         return "Win 11" if sys.getwindowsversion().build >= 22000 else "Win 10"
 
-    def stats(self):
-        out = subprocess.run(["ping", "-n", "10", "1.1.1.1"], capture_output=True, text=True,
-                             errors="ignore", creationflags=NOWIN).stdout
-        t = [int(x) for x in re.findall(r"[=<](\d+)ms", out)]
-        wl = subprocess.run(["netsh", "wlan", "show", "interfaces"], capture_output=True,
-                            text=True, errors="ignore", creationflags=NOWIN).stdout
-        sig = re.search(r":\s*(\d+)%", wl)
-        jit = sum(abs(a - b) for a, b in zip(t, t[1:])) / max(len(t) - 1, 1)
-        return [f"{round(sum(t)/len(t))} ms" if t else "--",
-                f"{round(jit)} ms" if t else "--",
-                f"{(10-len(t))*10} %", f"{sig[1]} %" if sig else "--"]
+    def ping(self):
+        out = out_of("ping", "-n", "4", "-w", "1000", "1.1.1.1")
+        return summary([int(x) for x in re.findall(r"[=<](\d+)ms", out)], 4)
+
+    def signal(self):
+        m = re.search(r":\s*(\d+)%", out_of("netsh", "wlan", "show", "interfaces"))
+        return f"{m[1]} %" if m else "--"
 
     def boost(self, keys):
         log = []
@@ -177,24 +184,6 @@ class Api:
         BACKUP.write_text(json.dumps(left), "utf-8")
         return "✖ Chưa khôi phục được: " + ", ".join(left) if left else "✔ Đã khôi phục cài đặt gốc"
 
-PAGE = r'''<!doctype html><html lang="vi"><head><meta charset="utf-8"><link href="https://fonts.googleapis.com/css2?family=Exo:wght@700;800&family=Inter:wght@400;700&display=swap" rel="stylesheet"><style>body{margin:0}.s{position:absolute;inset:0;pointer-events:none;overflow:hidden}.s i{position:absolute;border-radius:50%;background:#fff;opacity:.8;animation:fall linear infinite}@keyframes fall{from{transform:translate(0,-700px)}to{transform:translate(30px,700px)}}.f{animation:float 4s ease-in-out infinite}@keyframes float{50%{transform:translateY(-10px)}}.w path{animation:pulse 1.8s infinite}.w path:nth-child(2){animation-delay:.2s}.w path:nth-child(3){animation-delay:.4s}@keyframes pulse{50%{opacity:.25}}.b:hover{filter:brightness(1.1)}.b:active{transform:translateY(6px)}@media (prefers-reduced-motion:reduce){*{animation:none!important}}body{overflow:hidden}</style></head><body>
-<div style="width:1100px;height:700px;position:relative;overflow:hidden;background:linear-gradient(#050d24,#15447a 75%);color:#fff;font-family:Inter,sans-serif"><svg aria-hidden="true" width="1100" height="700" style="position:absolute;inset:0"><circle cx="930" cy="90" r="46" fill="#f4fbff" opacity=".9"/><path d="M0 560 220 330 380 500 600 290 820 520 960 400 1100 540V700H0Z" fill="#173b66"/><path d="M220 330 262 375 232 368 215 386 190 362ZM600 290 650 340 618 332 598 356 565 327Z" fill="#dff1ff"/><path d="M0 620Q250 560 550 625T1100 610V700H0Z" fill="#cfe8fb"/><g transform="translate(50 610) scale(1.1)"><path d="M0-90 26-48H12L36-12H18L44 30H-44L-18-12H-36L-12-48H-26Z" fill="#0d2c45"/><path d="M0-90 16-64 6-68 0-60-8-69-16-64Z" fill="#e8f6ff"/></g><g transform="translate(120 630) scale(0.7)"><path d="M0-90 26-48H12L36-12H18L44 30H-44L-18-12H-36L-12-48H-26Z" fill="#0d2c45"/><path d="M0-90 16-64 6-68 0-60-8-69-16-64Z" fill="#e8f6ff"/></g><g transform="translate(1055 600) scale(1.2)"><path d="M0-90 26-48H12L36-12H18L44 30H-44L-18-12H-36L-12-48H-26Z" fill="#0d2c45"/><path d="M0-90 16-64 6-68 0-60-8-69-16-64Z" fill="#e8f6ff"/></g><g transform="translate(985 630) scale(0.75)"><path d="M0-90 26-48H12L36-12H18L44 30H-44L-18-12H-36L-12-48H-26Z" fill="#0d2c45"/><path d="M0-90 16-64 6-68 0-60-8-69-16-64Z" fill="#e8f6ff"/></g></svg>
-<div style="position:absolute;inset:0;padding:22px 28px;box-sizing:border-box;display:flex;flex-direction:column;gap:14px">
-<header style="display:flex;justify-content:space-between;align-items:center"><h1 style="margin:0;font:800 30px Exo,sans-serif;text-shadow:0 3px 0 #1677b8,0 8px 20px #000">PHAN NHẤT DINH <span style="color:#8fe3ff">X GTA5 WF</span></h1><div style="display:flex;gap:8px"><button style="height:40px;padding:0 16px;border-radius:12px;font:700 13px Inter,sans-serif;border:1px solid #cfeaff66;color:#eaf6ff;background:#14305a;box-shadow:0 4px 0 #071326">Win 7</button><button style="height:40px;padding:0 16px;border-radius:12px;font:700 13px Inter,sans-serif;border:1px solid #cfeaff66;color:#eaf6ff;background:#14305a;box-shadow:0 4px 0 #071326">Win 8.1</button><button style="height:40px;padding:0 16px;border-radius:12px;font:700 13px Inter,sans-serif;border:1px solid #cfeaff66;color:#eaf6ff;background:#14305a;box-shadow:0 4px 0 #071326">Win 10</button><button style="height:40px;padding:0 16px;border-radius:12px;font:700 13px Inter,sans-serif;border:1px solid #cfeaff66;color:#06223d;background:linear-gradient(#fff,#8fd8ff);box-shadow:0 4px 0 #2b7fb8">Win 11</button></div></header>
-<div style="display:flex;gap:12px"><div style="background:linear-gradient(160deg,#ffffff24,#ffffff0a);border:1px solid #cfeaff55;backdrop-filter:blur(10px);box-shadow:0 18px 40px #0008,inset 0 1px 0 #fff6;box-sizing:border-box;border-radius:20px;flex:1;padding:10px 16px"><div style="font-size:12px;color:#c4dcf5">Ping (minh họa)</div><div style="font:700 26px Exo,sans-serif;color:#7dffb5">24 ms</div></div><div style="background:linear-gradient(160deg,#ffffff24,#ffffff0a);border:1px solid #cfeaff55;backdrop-filter:blur(10px);box-shadow:0 18px 40px #0008,inset 0 1px 0 #fff6;box-sizing:border-box;border-radius:20px;flex:1;padding:10px 16px"><div style="font-size:12px;color:#c4dcf5">Jitter</div><div style="font:700 26px Exo,sans-serif;color:#8fe3ff">3 ms</div></div><div style="background:linear-gradient(160deg,#ffffff24,#ffffff0a);border:1px solid #cfeaff55;backdrop-filter:blur(10px);box-shadow:0 18px 40px #0008,inset 0 1px 0 #fff6;box-sizing:border-box;border-radius:20px;flex:1;padding:10px 16px"><div style="font-size:12px;color:#c4dcf5">Mất gói</div><div style="font:700 26px Exo,sans-serif;color:#7dffb5">0 %</div></div><div style="background:linear-gradient(160deg,#ffffff24,#ffffff0a);border:1px solid #cfeaff55;backdrop-filter:blur(10px);box-shadow:0 18px 40px #0008,inset 0 1px 0 #fff6;box-sizing:border-box;border-radius:20px;flex:1;padding:10px 16px"><div style="font-size:12px;color:#c4dcf5">Sóng Wi-Fi</div><div style="font:700 26px Exo,sans-serif;color:#ffe08a">82 %</div></div></div>
-<div style="flex:1;display:flex;gap:20px">
-<div style="width:250px;display:flex;flex-direction:column;justify-content:center;gap:14px"><div style="background:linear-gradient(160deg,#ffffff24,#ffffff0a);border:1px solid #cfeaff55;backdrop-filter:blur(10px);box-shadow:0 18px 40px #0008,inset 0 1px 0 #fff6;box-sizing:border-box;border-radius:20px;padding:12px 16px;display:flex;gap:14px;align-items:center"><span style="width:48px;height:48px;flex:none;border-radius:15px;display:flex;align-items:center;justify-content:center;background:linear-gradient(145deg,#c58bff,#6a32d9);box-shadow:0 6px 0 #0006,0 10px 18px #6a32d966,inset 0 2px 2px #fff9"><svg aria-hidden="true" width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M6 9h12a4 4 0 0 1 3 7c-1 2-3 1-5-1H8c-2 2-4 3-5 1a4 4 0 0 1 3-7zM8 11v3M6.5 12.5h3M16 12h.1"/></svg></span><div><div style="font-weight:700;font-size:14px">Chế độ Game</div><div style="font-size:12px;color:#c4dcf5">Ưu tiên FiveM, GTA5</div></div></div><div style="background:linear-gradient(160deg,#ffffff24,#ffffff0a);border:1px solid #cfeaff55;backdrop-filter:blur(10px);box-shadow:0 18px 40px #0008,inset 0 1px 0 #fff6;box-sizing:border-box;border-radius:20px;padding:12px 16px;display:flex;gap:14px;align-items:center"><span style="width:48px;height:48px;flex:none;border-radius:15px;display:flex;align-items:center;justify-content:center;background:linear-gradient(145deg,#ffb36b,#e0571e);box-shadow:0 6px 0 #0006,0 10px 18px #e0571e66,inset 0 2px 2px #fff9"><svg aria-hidden="true" width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M7 18a5 5 0 0 1 0-10 6 6 0 0 1 11 2 4 4 0 0 1 0 8zM10 11v4M14 11v4"/></svg></span><div><div style="font-weight:700;font-size:14px">Chặn tải ngầm</div><div style="font-size:12px;color:#c4dcf5">Update, OneDrive</div></div></div><div style="background:linear-gradient(160deg,#ffffff24,#ffffff0a);border:1px solid #cfeaff55;backdrop-filter:blur(10px);box-shadow:0 18px 40px #0008,inset 0 1px 0 #fff6;box-sizing:border-box;border-radius:20px;padding:12px 16px;display:flex;gap:14px;align-items:center"><span style="width:48px;height:48px;flex:none;border-radius:15px;display:flex;align-items:center;justify-content:center;background:linear-gradient(145deg,#6be9ff,#1673d6);box-shadow:0 6px 0 #0006,0 10px 18px #1673d666,inset 0 2px 2px #fff9"><svg aria-hidden="true" width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18M3 12h18M12 3c3 3 3 15 0 18M12 3c-3 3-3 15 0 18"/></svg></span><div><div style="font-weight:700;font-size:14px">DNS nhanh</div><div style="font-size:12px;color:#c4dcf5">Tự đo và chọn</div></div></div></div>
-<div style="flex:1;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:10px"><svg role="img" aria-label="Router Wi-Fi 3D trên bệ tuyết" width="420" height="300" viewBox="0 0 420 300"><defs><linearGradient id="t" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#6d86ad"/><stop offset="1" stop-color="#1b2942"/></linearGradient></defs>
-<ellipse cx="210" cy="250" rx="180" ry="38" fill="#8fc6ee"/><ellipse cx="210" cy="238" rx="180" ry="38" fill="#eef9ff"/><ellipse cx="210" cy="238" rx="135" ry="26" fill="none" stroke="#22d3ff" stroke-width="3"/>
-<g class="f"><g stroke="#2b3c5c" stroke-width="12" stroke-linecap="round"><path d="M112 165 88 72M308 165 332 72M165 145V62M255 145V62"/></g>
-<path d="M70 175 150 135H275L350 175 270 210H145Z" fill="url(#t)"/><path d="M70 175 145 210V238L70 200Z" fill="#14213a"/><path d="M145 210H270V238H145Z" fill="#223454"/><path d="M270 210 350 175V200L270 238Z" fill="#0f1a30"/>
-<g fill="#4dffb0"><circle cx="170" cy="224" r="4"/><circle cx="190" cy="224" r="4"/><circle cx="210" cy="224" r="4"/></g><path d="M215 224h40" stroke="#22d3ff" stroke-width="4"/>
-<g class="w" fill="none" stroke="#7fe9ff" stroke-width="6" stroke-linecap="round"><path d="M188 105q22-20 44 0"/><path d="M168 82q42-38 84 0"/><path d="M148 59q62-56 124 0"/></g></g></svg>
-<button class="b" style="width:300px;height:72px;border:0;border-radius:36px;font:800 26px Exo,sans-serif;color:#062038;background:linear-gradient(#fff,#6fd6ff 55%,#2bb0f0);box-shadow:0 9px 0 #0c5f93,0 0 45px #5fd4ff">BOOST NGAY</button></div>
-<div style="width:250px;display:flex;flex-direction:column;justify-content:center;gap:14px"><div style="background:linear-gradient(160deg,#ffffff24,#ffffff0a);border:1px solid #cfeaff55;backdrop-filter:blur(10px);box-shadow:0 18px 40px #0008,inset 0 1px 0 #fff6;box-sizing:border-box;border-radius:20px;padding:12px 16px;display:flex;gap:14px;align-items:center"><span style="width:48px;height:48px;flex:none;border-radius:15px;display:flex;align-items:center;justify-content:center;background:linear-gradient(145deg,#ffe27a,#d99000);box-shadow:0 6px 0 #0006,0 10px 18px #d9900066,inset 0 2px 2px #fff9"><svg aria-hidden="true" width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M13 2 4 14h7l-1 8 10-13h-7z"/></svg></span><div><div style="font-weight:700;font-size:14px">Hiệu suất cao</div><div style="font-size:12px;color:#c4dcf5">Card Wi-Fi không ngủ</div></div></div><div style="background:linear-gradient(160deg,#ffffff24,#ffffff0a);border:1px solid #cfeaff55;backdrop-filter:blur(10px);box-shadow:0 18px 40px #0008,inset 0 1px 0 #fff6;box-sizing:border-box;border-radius:20px;padding:12px 16px;display:flex;gap:14px;align-items:center"><span style="width:48px;height:48px;flex:none;border-radius:15px;display:flex;align-items:center;justify-content:center;background:linear-gradient(145deg,#7dffb5,#0f9d6a);box-shadow:0 6px 0 #0006,0 10px 18px #0f9d6a66,inset 0 2px 2px #fff9"><svg aria-hidden="true" width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 20v-4M9 20v-8M14 20V8M19 20V4"/></svg></span><div><div style="font-weight:700;font-size:14px">Ưu tiên 5 GHz</div><div style="font-size:12px;color:#c4dcf5">Khi router hỗ trợ</div></div></div><div style="background:linear-gradient(160deg,#ffffff24,#ffffff0a);border:1px solid #cfeaff55;backdrop-filter:blur(10px);box-shadow:0 18px 40px #0008,inset 0 1px 0 #fff6;box-sizing:border-box;border-radius:20px;padding:12px 16px;display:flex;gap:14px;align-items:center"><span style="width:48px;height:48px;flex:none;border-radius:15px;display:flex;align-items:center;justify-content:center;background:linear-gradient(145deg,#ff8fb1,#cc2f66);box-shadow:0 6px 0 #0006,0 10px 18px #cc2f6666,inset 0 2px 2px #fff9"><svg aria-hidden="true" width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3 4 6v6c0 5 4 8 8 9 4-1 8-4 8-9V6zM9 12l2 2 4-4"/></svg></span><div><div style="font-weight:700;font-size:14px">Sao lưu an toàn</div><div style="font-size:12px;color:#c4dcf5">Khôi phục 1 nút</div></div></div></div>
-</div></div><div aria-hidden="true" class="s"><i style="left:663px;width:3px;height:3px;top:404px;animation-duration:6s;animation-delay:-1s"></i><i style="left:192px;width:4px;height:4px;top:596px;animation-duration:6s;animation-delay:-8s"></i><i style="left:439px;width:2px;height:2px;top:88px;animation-duration:12s;animation-delay:-6s"></i><i style="left:143px;width:3px;height:3px;top:92px;animation-duration:14s;animation-delay:-6s"></i><i style="left:121px;width:2px;height:2px;top:228px;animation-duration:6s;animation-delay:-9s"></i><i style="left:812px;width:2px;height:2px;top:226px;animation-duration:6s;animation-delay:-8s"></i><i style="left:272px;width:4px;height:4px;top:429px;animation-duration:8s;animation-delay:-8s"></i><i style="left:241px;width:4px;height:4px;top:573px;animation-duration:8s;animation-delay:-1s"></i><i style="left:384px;width:4px;height:4px;top:99px;animation-duration:14s;animation-delay:-11s"></i><i style="left:128px;width:2px;height:2px;top:633px;animation-duration:9s;animation-delay:-7s"></i><i style="left:1088px;width:6px;height:6px;top:321px;animation-duration:13s;animation-delay:-9s"></i><i style="left:928px;width:4px;height:4px;top:306px;animation-duration:9s;animation-delay:-12s"></i><i style="left:368px;width:3px;height:3px;top:83px;animation-duration:10s;animation-delay:-8s"></i><i style="left:1013px;width:4px;height:4px;top:459px;animation-duration:10s;animation-delay:-9s"></i><i style="left:149px;width:2px;height:2px;top:524px;animation-duration:12s;animation-delay:-2s"></i><i style="left:700px;width:3px;height:3px;top:500px;animation-duration:12s;animation-delay:-0s"></i><i style="left:158px;width:4px;height:4px;top:348px;animation-duration:11s;animation-delay:-9s"></i><i style="left:1017px;width:6px;height:6px;top:70px;animation-duration:7s;animation-delay:-4s"></i><i style="left:970px;width:2px;height:2px;top:62px;animation-duration:10s;animation-delay:-10s"></i><i style="left:912px;width:4px;height:4px;top:395px;animation-duration:11s;animation-delay:-0s"></i><i style="left:945px;width:4px;height:4px;top:172px;animation-duration:7s;animation-delay:-7s"></i><i style="left:120px;width:3px;height:3px;top:294px;animation-duration:8s;animation-delay:-11s"></i><i style="left:507px;width:6px;height:6px;top:400px;animation-duration:13s;animation-delay:-1s"></i><i style="left:340px;width:6px;height:6px;top:411px;animation-duration:14s;animation-delay:-4s"></i><i style="left:280px;width:6px;height:6px;top:563px;animation-duration:10s;animation-delay:-11s"></i><i style="left:850px;width:4px;height:4px;top:389px;animation-duration:9s;animation-delay:-2s"></i><i style="left:169px;width:3px;height:3px;top:154px;animation-duration:9s;animation-delay:-10s"></i><i style="left:477px;width:2px;height:2px;top:496px;animation-duration:8s;animation-delay:-4s"></i><i style="left:577px;width:2px;height:2px;top:149px;animation-duration:12s;animation-delay:-8s"></i><i style="left:756px;width:4px;height:4px;top:128px;animation-duration:14s;animation-delay:-9s"></i><i style="left:110px;width:6px;height:6px;top:572px;animation-duration:12s;animation-delay:-6s"></i><i style="left:817px;width:6px;height:6px;top:106px;animation-duration:13s;animation-delay:-10s"></i><i style="left:820px;width:2px;height:2px;top:195px;animation-duration:7s;animation-delay:-3s"></i><i style="left:902px;width:3px;height:3px;top:112px;animation-duration:11s;animation-delay:-9s"></i><i style="left:107px;width:2px;height:2px;top:0px;animation-duration:8s;animation-delay:-8s"></i><i style="left:207px;width:4px;height:4px;top:628px;animation-duration:6s;animation-delay:-1s"></i><i style="left:425px;width:6px;height:6px;top:152px;animation-duration:10s;animation-delay:-5s"></i><i style="left:745px;width:6px;height:6px;top:125px;animation-duration:7s;animation-delay:-7s"></i><i style="left:954px;width:6px;height:6px;top:495px;animation-duration:10s;animation-delay:-1s"></i><i style="left:295px;width:2px;height:2px;top:350px;animation-duration:10s;animation-delay:-7s"></i><i style="left:330px;width:2px;height:2px;top:210px;animation-duration:14s;animation-delay:-5s"></i><i style="left:300px;width:2px;height:2px;top:540px;animation-duration:10s;animation-delay:-10s"></i><i style="left:186px;width:4px;height:4px;top:530px;animation-duration:11s;animation-delay:-2s"></i><i style="left:728px;width:3px;height:3px;top:545px;animation-duration:14s;animation-delay:-12s"></i><i style="left:1029px;width:4px;height:4px;top:651px;animation-duration:9s;animation-delay:-9s"></i><i style="left:399px;width:3px;height:3px;top:410px;animation-duration:9s;animation-delay:-3s"></i><i style="left:1060px;width:6px;height:6px;top:364px;animation-duration:6s;animation-delay:-0s"></i><i style="left:572px;width:6px;height:6px;top:265px;animation-duration:9s;animation-delay:-11s"></i><i style="left:705px;width:6px;height:6px;top:357px;animation-duration:11s;animation-delay:-1s"></i><i style="left:451px;width:2px;height:2px;top:232px;animation-duration:13s;animation-delay:-3s"></i><i style="left:691px;width:3px;height:3px;top:494px;animation-duration:6s;animation-delay:-7s"></i><i style="left:704px;width:2px;height:2px;top:676px;animation-duration:7s;animation-delay:-6s"></i><i style="left:408px;width:6px;height:6px;top:182px;animation-duration:12s;animation-delay:-12s"></i><i style="left:680px;width:2px;height:2px;top:405px;animation-duration:13s;animation-delay:-6s"></i><i style="left:173px;width:3px;height:3px;top:174px;animation-duration:8s;animation-delay:-0s"></i><i style="left:309px;width:6px;height:6px;top:671px;animation-duration:8s;animation-delay:-9s"></i><i style="left:971px;width:4px;height:4px;top:159px;animation-duration:14s;animation-delay:-8s"></i><i style="left:268px;width:2px;height:2px;top:14px;animation-duration:7s;animation-delay:-8s"></i><i style="left:285px;width:6px;height:6px;top:199px;animation-duration:9s;animation-delay:-0s"></i><i style="left:515px;width:3px;height:3px;top:299px;animation-duration:14s;animation-delay:-3s"></i></div></div><pre id="log" role="status" style="position:fixed;left:50%;bottom:4px;transform:translateX(-50%);margin:0;padding:6px 14px;background:#061226dd;color:#eaf6ff;border-radius:10px;font:12px Consolas,monospace"></pre><style>pre:empty{display:none}</style><script>'''
-
-
 # ----- macOS -----
 def sh(*cmd):
     return subprocess.run(cmd, capture_output=True, text=True, errors="ignore").stdout
@@ -211,13 +200,13 @@ class MacApi(Api):
     def windows(self):
         return "macOS"
 
-    def stats(self):
-        t = [float(x) for x in re.findall(r"time=([\d.]+) ms", sh("ping", "-c", "10", "1.1.1.1"))]
-        sig = re.search(r"Signal / Noise: (-\d+) dBm", sh("system_profiler", "SPAirPortDataType"))
-        jit = sum(abs(a - b) for a, b in zip(t, t[1:])) / max(len(t) - 1, 1)
-        return [f"{round(sum(t)/len(t))} ms" if t else "--",
-                f"{round(jit)} ms" if t else "--",
-                f"{(10-len(t))*10} %", f"{sig[1]} dBm" if sig else "--"]
+    def ping(self):
+        out = out_of("ping", "-c", "5", "-i", "0.2", "-t", "4", "1.1.1.1")
+        return summary([float(x) for x in re.findall(r"time=([\d.]+) ms", out)], 5)
+
+    def signal(self):
+        m = re.search(r"Signal / Noise: (-\d+) dBm", out_of("system_profiler", "SPAirPortDataType"))
+        return f"{m[1]} dBm" if m else "--"
 
     def boost(self, keys):
         cmds, log = [], []
@@ -259,67 +248,147 @@ class MacApi(Api):
         BACKUP.write_text("{}", "utf-8")
         return "✔ Đã khôi phục cài đặt gốc"
 
-JS = """
-const all=[...document.querySelectorAll('div')];
-const cards=all.filter(d=>d.style.padding==='12px 16px');
-const stats=all.filter(d=>d.style.padding==='10px 16px');
-const boost=document.querySelector('.b'), log=document.getElementById('log');
-const keys=['game','bg','dns','power','band'], on=new Set(keys);
-stats[0].firstElementChild.textContent='Ping';
-stats.forEach(s=>s.lastElementChild.textContent='--');
-cards.forEach((c,i)=>{c.style.cursor='pointer';c.tabIndex=0;
- c.onkeydown=e=>{if(e.key==='Enter')c.click()};
- if(i<5)c.onclick=()=>{const k=keys[i];on.has(k)?on.delete(k):on.add(k);c.style.opacity=on.has(k)?1:.4};
- else{c.querySelectorAll('div')[1].textContent='Khôi phục gốc';c.onclick=()=>work(()=>pywebview.api.restore())}});
-let busy=false;
-async function refresh(){(await pywebview.api.stats()).forEach((v,i)=>stats[i].lastElementChild.textContent=v)}
-async function work(fn){if(busy)return;busy=true;boost.textContent='ĐANG CHẠY...';
- try{log.textContent=await fn();await refresh()}catch(e){log.textContent='✖ '+e}
- boost.textContent='BOOST NGAY';busy=false}
-boost.onclick=()=>work(()=>pywebview.api.boost([...on]));
-// Đổi nhãn ngay theo hệ điều hành, không chờ Python
-const isMac=/Mac/.test(navigator.platform);
-function header(w){document.querySelectorAll('header button').forEach(b=>{if(w==='macOS'&&b.textContent==='Win 11')b.textContent='macOS';
- const me=b.textContent===w;b.disabled=true;
- b.style.background=me?'linear-gradient(#fff,#8fd8ff)':'#14305a';b.style.color=me?'#06223d':'#8ba3c4'})}
-if(isMac){header('macOS');
- const set=(i,t,s)=>{const d=cards[i].querySelectorAll('div');d[1].textContent=t;d[2].textContent=s};
- set(0,'Tắt AWDL','Giảm giật do AirDrop');set(1,'Dừng Time Machine','Bản sao lưu đang chạy');
- [3,4].forEach(i=>{on.delete(keys[i]);cards[i].onclick=null;cards[i].style.opacity=.35;cards[i].querySelectorAll('div')[2].textContent='macOS tự quản lý'})}
-// Chờ cầu nối Python (không phụ thuộc vào sự kiện pywebviewready)
-let tries=0;
-log.textContent='Đang kết nối...';
-const timer=setInterval(async()=>{
- if(!(window.pywebview&&pywebview.api&&pywebview.api.stats)){
-  if(++tries===50)log.textContent='✖ Không kết nối được Python. Hãy đóng app và chạy lại.';return}
- clearInterval(timer);
- try{header(await pywebview.api.windows());log.textContent='Đang đo mạng, chờ khoảng 15 giây...';
-  await refresh();log.textContent='✔ Sẵn sàng'}catch(e){log.textContent='✖ '+e}
-},200);
-"""
+# ----- giao diện -----
+adapter = functools.lru_cache(maxsize=1)(adapter)  # đỡ gọi PowerShell lặp lại
+POWER_NAME = {0: "Tối đa", 1: "Tiết kiệm nhẹ", 2: "Tiết kiệm vừa", 3: "Tiết kiệm"}
+MAC = sys.platform == "darwin"
 
-# Tự co giãn giao diện theo cỡ cửa sổ
-JS += """
-document.body.style.background='#050d24';
-const root=document.body.firstElementChild;
-function fit(){const k=Math.min(innerWidth/1100,innerHeight/700);
- root.style.position='fixed';root.style.transformOrigin='0 0';root.style.transform=`scale(${k})`;
- root.style.left=(innerWidth-1100*k)/2+'px';root.style.top=(innerHeight-700*k)/2+'px'}
+class UiApi(MacApi if MAC else Api):
+    def boost(self, keys):
+        adapter.cache_clear()
+        return super().boost(keys)
+
+    def restore(self):
+        adapter.cache_clear()
+        return super().restore()
+
+    def current_dns(self):
+        try:
+            if MAC:
+                out = sh("networksetup", "-getdnsservers", mac_service())
+                ips = re.findall(r"^[0-9a-fA-F.:]+$", out, re.M)
+            else:
+                name = q(adapter()["Name"])
+                ips = ps(f"(Get-DnsClientServerAddress -InterfaceAlias {name} -AddressFamily IPv4).ServerAddresses").split()
+            return ips[0] if ips else "Tự động"
+        except Exception:
+            return "--"
+
+    def info(self):
+        """Bảng 'đã chỉnh sửa': đọc từ file sao lưu nên luôn là thay đổi thật."""
+        dns, rows = self.current_dns(), []
+        for k, v in load().items():
+            if k == "dns":
+                rows.append(["DNS", v[1] or "Tự động", dns])
+            elif k == "macdns":
+                rows.append(["DNS", ", ".join(v[1]) or "Tự động", dns])
+            elif k == "power":
+                rows.append(["Nguồn card Wi-Fi", POWER_NAME.get(v[0], str(v[0])), "Tối đa"])
+            elif k == "bg":
+                rows.append(["Tải ngầm", "Đang chạy" if v else "Không chạy", "Đã dừng"])
+            elif k == "game":
+                rows.append(["Ưu tiên game", "Tắt", "Bật"])
+            elif k == "tx":
+                rows.append(["Công suất phát", v[2], "Cao nhất"])
+            elif k == "band":
+                rows.append(["Băng tần", v[2], "Ưu tiên 5 GHz"])
+            elif k == "awdl":
+                rows.append(["AWDL", "Bật", "Tắt"])
+        return {"dns": dns, "rows": rows}
+
+PAGE = r'''<!doctype html><html lang="vi"><head><meta charset="utf-8"><style>
+body{margin:0;overflow:hidden;background:#0a1a38;color:#fff;font-family:'Segoe UI',-apple-system,sans-serif}
+#app{position:fixed;width:1100px;height:700px;transform-origin:0 0;overflow:hidden;background:linear-gradient(#050d24,#1a4a7c 80%)}
+#app>*{position:absolute;box-sizing:border-box}
+h1{left:28px;top:18px;margin:0;font-size:31px;font-weight:900;text-shadow:0 3px 0 #1677b8}h1 b{color:#8fe3ff}
+.os{top:22px;height:40px;border-radius:12px;border:1px solid #cfeaff66;background:#14305a;color:#8ba3c4;font-weight:700;display:flex;align-items:center;justify-content:center}
+.os.me{background:linear-gradient(#fff,#8fd8ff);color:#06223d;box-shadow:0 3px 0 #2b7fb8}
+.g{border:1px solid #cfeaff44;border-radius:20px;background:#ffffff12;box-shadow:0 4px 0 #0003}
+.st{top:77px;height:70px;padding:9px 16px;font-size:12px;color:#c4dcf5}
+.st b{display:block;font-size:26px;color:#7dffb5;white-space:nowrap}.st b.t{font-size:15px;color:#fff;margin-top:8px}
+.card{width:250px;height:73px;display:flex;align-items:center;gap:14px;padding:0 16px;cursor:pointer;font-size:12px;color:#c4dcf5;text-align:left;font-family:inherit}
+.card b{display:block;font-size:14px;color:#fff}.card i{width:48px;height:48px;flex:none;border-radius:15px;display:flex;align-items:center;justify-content:center;font:normal 24px 'Segoe UI Symbol','Segoe UI',sans-serif;color:#fff;box-shadow:0 5px 0 #0006,inset 0 2px 2px #fff8}
+.card.off{opacity:.35}
+button{cursor:pointer;font-family:inherit}button:active{translate:0 4px}button:disabled{cursor:wait}
+#boost{left:400px;top:392px;width:300px;height:72px;border:0;border-radius:36px;font-size:27px;font-weight:900;color:#062038;background:linear-gradient(#fff,#6fd6ff 55%,#2bb0f0);box-shadow:0 8px 0 #0c5f93,0 0 28px #5fd4ff88}
+#undo{left:430px;top:479px;width:240px;height:39px;border:2px solid #ffb3c7;border-radius:20px;background:#3a1730;color:#fff;font-weight:700;font-size:15px;box-shadow:0 5px 0 #7d1f43}
+.panel{top:539px;height:138px;padding:9px 16px;overflow:auto;font-size:12px}
+#chg{left:28px;width:570px;background:#10254acc}#chg h2{margin:0 0 6px;font-size:15px;color:#8fe3ff}
+.row{display:grid;grid-template-columns:130px 1fr 1fr;line-height:22px;color:#8ea6c8}.row span:first-child{color:#dcebff}.row b{color:#7dffb5}
+#cmd{left:613px;width:459px;background:#03080fee;border-radius:12px;font-family:Consolas,monospace;line-height:17px;white-space:pre-wrap}
+.sn{width:4px;height:4px;border-radius:50%;background:#fff;opacity:.7;top:0;pointer-events:none;animation:fall linear infinite}
+@keyframes fall{from{transform:translateY(-10px)}to{transform:translate(25px,710px)}}
+.idle .sn{animation-play-state:paused}@media(prefers-reduced-motion:reduce){.sn{display:none}}
+</style></head><body><div id="app">
+<svg width="1100" height="700" style="left:0;top:0"><circle cx="930" cy="90" r="46" fill="#fff" opacity=".8"/>
+<path d="M0 570 220 330 380 500 600 290 820 520 960 400 1100 540V700H0Z" fill="#173b66"/><path d="M0 620Q250 560 550 625T1100 610V700H0Z" fill="#cfe8fb"/>
+<g fill="#0d2c45"><path id="p" d="M50 510 78 560H66L92 598H74L100 642H0L26 598H12L36 560H24Z"/><use href="#p" x="1005"/><use href="#p" x="72" y="28"/><use href="#p" x="935" y="28"/></g>
+<ellipse cx="550" cy="345" rx="128" ry="28" fill="#8fc6ee"/><ellipse cx="550" cy="336" rx="128" ry="28" fill="#eef9ff"/><ellipse cx="550" cy="336" rx="96" ry="19" fill="none" stroke="#22d3ff" stroke-width="2"/>
+<path d="M480 305 463 218M620 305 637 218M518 280V212M582 280V212" stroke="#2b3c5c" stroke-width="9" stroke-linecap="round"/>
+<path d="M450 292 508 263H592L650 292 593 317H503Z" fill="#46597d"/><path d="M450 292 503 317V337L450 312Z" fill="#14213a"/><path d="M503 317H593V337H503Z" fill="#223454"/><path d="M593 317 650 292V312L593 337Z" fill="#0f1a30"/>
+<g fill="#4dffb0"><circle cx="520" cy="327" r="3"/><circle cx="535" cy="327" r="3"/><circle cx="550" cy="327" r="3"/></g>
+<g fill="none" stroke="#7fe9ff" stroke-width="4" stroke-linecap="round"><path d="M534 242q16-16 32 0"/><path d="M520 226q30-28 60 0"/><path d="M506 209q44-38 88 0"/></g></svg>
+<h1>PHAN NHẤT DINH <b>X GTA5 WF</b></h1>
+<div class="os" style="left:749px;width:70px">Win 7</div><div class="os" style="left:827px;width:79px">Win 8.1</div><div class="os" style="left:914px;width:77px">Win 10</div><div class="os" style="left:998px;width:74px">Win 11</div>
+<div class="g st" style="left:28px;width:156px">Ping<b id="s0">--</b></div><div class="g st" style="left:196px;width:156px">Jitter<b id="s1" style="color:#8fe3ff">--</b></div><div class="g st" style="left:364px;width:156px">Mất gói<b id="s2">--</b></div><div class="g st" style="left:532px;width:156px">Sóng Wi-Fi<b id="s3" style="color:#ffe08a">--</b></div>
+<div class="g st" style="left:700px;width:180px">Máy<b class="t" id="pc">--</b></div><div class="g st" style="left:892px;width:180px">DNS đang dùng<b class="t" id="dns">--</b></div>
+<button id="boost">BOOST NGAY</button><button id="undo">↺ TRỞ VỀ BAN ĐẦU</button>
+<div id="chg" class="g panel"></div><div id="cmd" class="g panel" role="status"></div></div>
+<script>'''
+
+JS = r"""
+const $=id=>document.getElementById(id), app=$('app'), on=new Set(['game','bg','dns','power','band']);
+const el=(tag,cls,text)=>{const e=document.createElement(tag);e.className=cls||'';if(text!=null)e.textContent=text;app.appendChild(e);return e};
+[['game','🎮','#c58bff,#6a32d9','Chế độ Game','Ưu tiên FiveM, GTA5',28,218],
+ ['bg','☁','#ffb36b,#e0571e','Chặn tải ngầm','Windows Update, BITS',28,306],
+ ['dns','🌐','#6be9ff,#1673d6','DNS nhanh','Tự đo và chọn',28,394],
+ ['power','⚡','#ffe27a,#d99000','Hiệu suất cao','Card Wi-Fi không ngủ',822,218],
+ ['band','📶','#7dffb5,#0f9d6a','Ưu tiên 5 GHz','Khi router hỗ trợ',822,306],
+ ['safe','🛡','#ff8fb1,#cc2f66','Sao lưu an toàn','Khôi phục 1 nút',822,394]
+].forEach(([k,icon,color,name,sub,x,y])=>{
+ if(OS==='macOS'){if(k==='game'){name='Tắt AWDL';sub='Giảm giật do AirDrop'}
+  if(k==='bg'){name='Dừng Time Machine';sub='Bản sao lưu đang chạy'}
+  if(k==='power'||k==='band'){sub='macOS tự quản lý';on.delete(k)}}
+ const c=el('button','g card');c.style.cssText=`left:${x}px;top:${y}px`;
+ c.innerHTML=`<i style="background:linear-gradient(145deg,${color})">${icon}</i><span><b>${name}</b>${sub}</span>`;
+ if(OS==='macOS'&&(k==='power'||k==='band'))c.classList.add('off');
+ else c.onclick=k==='safe'?()=>work('restore'):()=>{on.has(k)?on.delete(k):on.add(k);c.classList.toggle('off',!on.has(k))}});
+for(let i=0;i<16;i++){const s=el('div','sn');s.style.left=(i*71+20)%1090+'px';s.style.animationDuration=(8+i%6)+'s';s.style.animationDelay=-i*1.3+'s'}
+document.querySelectorAll('.os').forEach(b=>{if(OS==='macOS'&&b.textContent==='Win 11')b.textContent='macOS';b.classList.toggle('me',b.textContent===OS)});
+$('pc').textContent=OS.replace('Win ','Windows ');
+const print=t=>{$('cmd').append(t+'\n');$('cmd').scrollTop=1e6};
+function table(rows){const box=$('chg');box.innerHTML=`<h2>ĐÃ CHỈNH SỬA · NÂNG CẤP (${rows.length})</h2>`;
+ if(!rows.length)box.append('Chưa thay đổi gì. Bấm BOOST NGAY để tối ưu.');
+ rows.forEach(([n,a,b])=>{const r=document.createElement('div');r.className='row';
+  [['span',n],['span',a],['b','→ '+b]].forEach(([t,v])=>{const e=document.createElement(t);e.textContent=v;r.append(e)});box.append(r)})}
+let ready=false,busy=false;
+const lock=v=>{busy=v;$('boost').disabled=$('undo').disabled=v;$('boost').textContent=v?'ĐANG CHẠY...':'BOOST NGAY'};
+async function refresh(){
+ const [p,s,i]=await Promise.all([pywebview.api.ping(),pywebview.api.signal(),pywebview.api.info()]);
+ p.forEach((v,n)=>$('s'+n).textContent=v);$('s3').textContent=s;$('dns').textContent=i.dns;table(i.rows);
+ print(`> ping 1.1.1.1\nReply: time=${p[0]} | loss ${p[2]}`)}
+async function work(name){if(!ready||busy)return;lock(true);
+ try{print('> '+name+' ...');print(await(name==='boost'?pywebview.api.boost([...on]):pywebview.api.restore()));await refresh()}
+ catch(e){print('✖ '+e)}lock(false)}
+$('boost').onclick=()=>work('boost');$('undo').onclick=()=>work('restore');
+async function start(){if(ready||!(window.pywebview&&pywebview.api&&pywebview.api.info))return;
+ ready=true;clearInterval(timer);lock(true);try{await refresh();print('[✔] Sẵn sàng')}catch(e){print('✖ '+e)}lock(false)}
+const timer=setInterval(start,100);table([]);print('Đang kết nối...');
+// vào game (cửa sổ mất focus) thì dừng hiệu ứng để không tốn GPU
+addEventListener('blur',()=>app.classList.add('idle'));addEventListener('focus',()=>app.classList.remove('idle'));
+function fit(){const k=Math.min(innerWidth/1100,innerHeight/700);app.style.transform=`scale(${k})`;
+ app.style.left=(innerWidth-1100*k)/2+'px';app.style.top=(innerHeight-700*k)/2+'px'}
 addEventListener('resize',fit);fit();
 """
 
-HTML = PAGE + JS + "</script></body></html>"
-
 if __name__ == "__main__":
-    if sys.platform == "darwin":
-        api = MacApi()
-    elif os.name == "nt":
-        if not ctypes.windll.shell32.IsUserAnAdmin():
-            ctypes.windll.shell32.ShellExecuteW(None, "runas", sys.executable,
-                                                f'"{os.path.abspath(__file__)}"', None, 1)
-            sys.exit()
-        api = Api()
-    else:
+    if os.name == "nt" and not ctypes.windll.shell32.IsUserAnAdmin():
+        args = None if getattr(sys, "frozen", False) else f'"{os.path.abspath(__file__)}"'
+        ctypes.windll.shell32.ShellExecuteW(None, "runas", sys.executable, args, None, 1)
+        sys.exit()
+    if os.name != "nt" and not MAC:
         sys.exit("Tool chỉ hỗ trợ Windows và macOS.")
-    webview.create_window("PHAN NHẤT DINH X GTA5 WF", html=HTML, js_api=api, width=1120, height=745)
+    api = UiApi()
+    html = PAGE + "const OS=" + json.dumps(api.windows()) + ";" + JS + "</script></body></html>"
+    webview.create_window("PHAN NHẤT DINH X GTA5 WF", html=html, js_api=api, width=1120, height=745)
     webview.start()
