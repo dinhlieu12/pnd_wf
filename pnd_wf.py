@@ -1,394 +1,228 @@
-"""PHAN NHẤT DINH X GTA5 WF - tối ưu Wi-Fi cho Windows 10/11 và macOS.
-Cài: pip install pywebview      Chạy: python pnd_wf.py"""
-import ctypes, functools, json, os, re, shlex, socket, subprocess, sys, time
+"""PHAN NHẤT DINH - CHUỘT GTA5.  Cài: pip install pywebview   Chạy: python chuot_gta5.py"""
+import ctypes, json, os, plistlib, subprocess, sys
 from pathlib import Path
 import webview
 
-BACKUP = Path(os.getenv("APPDATA") or Path.home()) / "PhanNhatDinhWF" / "backup.json"
-NOWIN = getattr(subprocess, "CREATE_NO_WINDOW", 0)
-POWER = "19cbb8fa-5279-450e-9fac-8a3d5fedd0c1 12bbebe6-58d6-4636-95bb-3217ef867c1a"
+BACKUP = Path(os.getenv("APPDATA") or Path.home()) / "PhanNhatDinhWF" / "mouse_backup.json"
+BRANDS = {0x046D: "Logitech", 0x1532: "Razer", 0x1038: "SteelSeries", 0x1B1C: "Corsair", 0x05AC: "Apple", 0x045E: "Microsoft", 0x0B05: "ASUS"}
+PROFILE = BACKUP.with_name("mouse_profile.json")
+PS = r"""[Console]::OutputEncoding=[Text.Encoding]::UTF8
+Get-PnpDevice -Class Mouse -PresentOnly | % { $id=$_.InstanceId; $name=$_.FriendlyName
+ for($i=0;$i -lt 4 -and $id -notmatch '^(USB|BTH)';$i++){$id=(Get-PnpDeviceProperty -InstanceId $id DEVPKEY_Device_Parent).Data}
+ $d=(Get-PnpDeviceProperty -InstanceId $id DEVPKEY_Device_BusReportedDeviceDesc).Data
+ if($d){$name=$d}; "$name`t$id" }"""
 
-def out_of(*cmd):
-    return subprocess.run(cmd, capture_output=True, text=True, errors="ignore",
-                          stdin=subprocess.DEVNULL, creationflags=NOWIN, timeout=30).stdout
-
-def run(*cmd):
-    p = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8",
-                       errors="ignore", creationflags=NOWIN,
-                       stdin=subprocess.DEVNULL, timeout=60)
-    if p.returncode:
-        raise RuntimeError((p.stderr or p.stdout).strip()[:200])
-    return p.stdout
-
-def ps(script):
-    return run("powershell", "-NoProfile", "-Command",
-               "$ErrorActionPreference='Stop';[Console]::OutputEncoding=[Text.Encoding]::UTF8;" + script).strip()
-
-def q(s):
-    return "'" + str(s).replace("'", "''") + "'"
-
-def load():
+def find_mice():
+    """Đọc tên chuột đang cắm (chỉ đọc, không đổi gì)."""
+    out = []
     try:
-        return json.loads(BACKUP.read_text("utf-8"))
-    except FileNotFoundError:
-        return {}
+        if sys.platform == "darwin":
+            def walk(n):
+                if n.get("PrimaryUsagePage") == 1 and n.get("PrimaryUsage") == 2 and n.get("Product"):
+                    out.append([n["Product"], BRANDS.get(n.get("VendorID"), ""), n.get("Transport", "")])
+                for c in n.get("IORegistryEntryChildren", []):
+                    walk(c)
+            raw = subprocess.run(["ioreg", "-r", "-c", "IOHIDDevice", "-l", "-a"], capture_output=True, timeout=15).stdout
+            for n in plistlib.loads(raw):
+                walk(n)
+        elif os.name == "nt":
+            r = subprocess.run(["powershell", "-NoProfile", "-Command", PS], capture_output=True, text=True,
+                               encoding="utf-8", errors="ignore", timeout=30, creationflags=0x08000000)
+            for line in r.stdout.splitlines():
+                name, _, dev = line.partition("\t")
+                vid = dev.upper().partition("VID_")[2][:4]
+                brand = BRANDS.get(int(vid, 16), "") if len(vid) == 4 else ""
+                out.append([name, brand, "Bluetooth" if dev.upper().startswith("BTH") else "USB" if vid else ""])
+    except Exception:
+        pass
+    return [list(x) for x in dict.fromkeys(map(tuple, out))]
 
-def keep(key, value):
-    """Chỉ lưu lần đầu, để Boost 2 lần không ghi đè cài đặt gốc."""
-    data = load()
-    if key not in data:
-        data[key] = value
-        BACKUP.parent.mkdir(parents=True, exist_ok=True)
-        BACKUP.write_text(json.dumps(data), "utf-8")
+NAMES = {"speed": "Tốc độ con trỏ", "accel": "Tăng tốc chuột", "scroll": "Dòng cuộn", "dbl": "Click đúp (ms)"}
 
-def adapter():
-    out = ps("Get-NetAdapter -Physical | ? {$_.Status -eq 'Up' -and $_.PhysicalMediaType -match '802.11'}"
-             " | Select -First 1 Name,InterfaceGuid | ConvertTo-Json")
-    if not out:
-        raise RuntimeError("Không thấy card Wi-Fi đang kết nối")
-    return json.loads(out)
+class Win:
+    """Cài đặt chuột thật của Windows."""
+    def __init__(self):
+        self.u = ctypes.windll.user32
+        self.f = self.u.SystemParametersInfoW
+        self.f.argtypes = [ctypes.c_uint, ctypes.c_uint, ctypes.c_void_p, ctypes.c_uint]
 
-# ----- các bước tối ưu -----
-def game():
-    ps("$n=@('FiveM.exe','GTA5.exe','GTA5_Enhanced.exe');"
-       "$n+=@(Get-Process FiveM*GTAProcess -EA SilentlyContinue | %{$_.Name+'.exe'});"
-       "Get-NetQosPolicy -PolicyStore ActiveStore -EA SilentlyContinue | ? Name -like 'PND_*' |"
-       " Remove-NetQosPolicy -PolicyStore ActiveStore -Confirm:$false;"
-       "$n | Select -Unique | %{New-NetQosPolicy -Name ('PND_'+$_) -AppPathNameMatchCondition $_"
-       " -DSCPAction 46 -PolicyStore ActiveStore | Out-Null}")
-    keep("game", True)
-    return "Đã đánh dấu ưu tiên game"
+    def read(self):
+        speed, lines, m = ctypes.c_int(), ctypes.c_uint(), (ctypes.c_int * 3)()
+        self.f(0x70, 0, ctypes.byref(speed), 0)
+        self.f(0x03, 0, m, 0)
+        self.f(0x68, 0, ctypes.byref(lines), 0)
+        return {"speed": speed.value, "accel": list(m), "scroll": lines.value, "dbl": self.u.GetDoubleClickTime()}
 
-def bg():
-    on = ps("(Get-Service wuauserv,BITS,DoSvc | ? Status -eq 'Running').Name -join ','")
-    keep("bg", [s for s in on.split(",") if s])
-    ps("'wuauserv','BITS','DoSvc' | %{Stop-Service $_ -Force -EA SilentlyContinue}")
-    return "Đã tạm dừng tải ngầm"
+    def write(self, s):
+        ok = [self.f(0x71, 0, ctypes.c_void_p(s["speed"]), 3),
+              self.f(0x04, 0, (ctypes.c_int * 3)(*s["accel"]), 3),
+              self.f(0x69, s["scroll"], None, 3),
+              self.u.SetDoubleClickTime(s["dbl"])]
+        if not all(ok):
+            raise OSError("Windows từ chối một số cài đặt")
 
-def dns_time(ip):
-    query = b"\x12\x34\x01\0\0\x01\0\0\0\0\0\0\x06google\x03com\0\0\x01\0\x01"
-    total = 0
-    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
-        s.settimeout(1)
-        for _ in range(4):
-            start = time.perf_counter()
-            try:
-                s.sendto(query, (ip, 53)); s.recv(512)
-                total += time.perf_counter() - start
-            except OSError:
-                total += 1
-    return total
+class Demo:
+    """Chạy thử giao diện: không đụng vào máy."""
+    def __init__(self):
+        self.s = {"speed": 10, "accel": [6, 10, 1], "scroll": 3, "dbl": 500}
 
-def dns():
-    a = adapter()
-    old = ps("(Get-ItemProperty " + q("HKLM:\\SYSTEM\\CurrentControlSet\\Services\\Tcpip\\Parameters\\Interfaces\\"
-             + a["InterfaceGuid"]) + ").NameServer")
-    best = min({"1.1.1.1": "1.0.0.1", "8.8.8.8": "8.8.4.4", "9.9.9.9": "149.112.112.112"}.items(),
-               key=lambda x: dns_time(x[0]))
-    keep("dns", [a["Name"], old])
-    ps(f"Set-DnsClientServerAddress -InterfaceAlias {q(a['Name'])} -ServerAddresses {q(best[0])},{q(best[1])};"
-       "Clear-DnsClientCache")
-    return "DNS: " + best[0]
+    def read(self):
+        return dict(self.s)
 
-def set_power(ac, dc):
-    run("powercfg", "/setacvalueindex", "SCHEME_CURRENT", *POWER.split(), str(ac))
-    run("powercfg", "/setdcvalueindex", "SCHEME_CURRENT", *POWER.split(), str(dc))
-    run("powercfg", "/setactive", "SCHEME_CURRENT")
-
-def advanced(key, name_regex, value_regex):
-    """Đổi thuộc tính driver (mỗi hãng card đặt tên khác nhau)."""
-    a = adapter()["Name"]
-    out = ps(f"Get-NetAdapterAdvancedProperty -Name {q(a)} | ? DisplayName -match {q(name_regex)}"
-             " | Select -First 1 DisplayName,DisplayValue,ValidDisplayValues | ConvertTo-Json")
-    if not out:
-        return False
-    p = json.loads(out)
-    want = [v for v in p["ValidDisplayValues"] or [] if re.search(value_regex, v, re.I)]
-    if not want:
-        return False
-    keep(key, [a, p["DisplayName"], p["DisplayValue"]])
-    if want[-1] != p["DisplayValue"]:
-        set_adv(a, p["DisplayName"], want[-1])
-    return True
-
-def set_adv(a, name, value):
-    ps(f"Set-NetAdapterAdvancedProperty -Name {q(a)} -DisplayName {q(name)} -DisplayValue {q(value)}")
-
-def power():
-    nums = re.findall(r"0x[0-9a-f]{8}", run("powercfg", "/query", "SCHEME_CURRENT", *POWER.split()))
-    if len(nums) >= 2:
-        keep("power", [int(nums[-2], 16), int(nums[-1], 16)])
-        set_power(0, 0)
-    tx = advanced("tx", "Transmit Power|Tx Power", "Highest|100")
-    if not tx and len(nums) < 2:
-        raise RuntimeError("Máy không cho chỉnh công suất")
-    return "Wi-Fi hiệu suất cao" + (" + phát tối đa" if tx else " (driver không có mục Tx Power)")
-
-def band():
-    ok = advanced("band", "Prefer.*Band", "5(\\.\\d)?\\s*G")
-    return "Ưu tiên 5 GHz" if ok else "Driver không hỗ trợ chọn băng tần"
-
-STEPS = {"game": game, "bg": bg, "dns": dns, "power": power, "band": band}
-
-def undo(key, v):
-    if key == "game":
-        ps("Get-NetQosPolicy -PolicyStore ActiveStore -EA SilentlyContinue | ? Name -like 'PND_*' |"
-           " Remove-NetQosPolicy -PolicyStore ActiveStore -Confirm:$false")
-    elif key == "bg":
-        for s in v:
-            ps("Start-Service " + q(s))
-    elif key == "dns":
-        target = "-ServerAddresses " + ",".join(map(q, re.split("[, ]+", v[1]))) if v[1] else "-ResetServerAddresses"
-        ps(f"Set-DnsClientServerAddress -InterfaceAlias {q(v[0])} {target}")
-    elif key == "power":
-        set_power(*v)
-    else:
-        set_adv(*v)
-
-def summary(t, sent):
-    if not t:
-        return ["--", "--", "100 %"]
-    jit = sum(abs(a - b) for a, b in zip(t, t[1:])) / max(len(t) - 1, 1)
-    return [f"{round(sum(t)/len(t))} ms", f"{round(jit)} ms", f"{round((sent-len(t))*100/sent)} %"]
+    def write(self, s):
+        self.s = dict(s)
 
 class Api:
-    def windows(self):
-        return "Win 11" if sys.getwindowsversion().build >= 22000 else "Win 10"
+    def __init__(self):
+        self._dev, self._demo, self._orig = Demo(), True, None
 
-    def ping(self):
-        out = out_of("ping", "-n", "4", "-w", "1000", "1.1.1.1")
-        return summary([int(x) for x in re.findall(r"[=<](\d+)ms", out)], 4)
-
-    def signal(self):
-        m = re.search(r":\s*(\d+)%", out_of("netsh", "wlan", "show", "interfaces"))
-        return f"{m[1]} %" if m else "--"
-
-    def boost(self, keys):
-        log = []
-        for k in keys:
-            try:
-                log.append("✔ " + STEPS[k]())
-            except Exception as e:
-                log.append(f"✖ {k}: {e}")
-        return "\n".join(log) or "Chưa bật mục nào"
-
-    def restore(self):
-        data, left = load(), {}
-        if not data:
-            return "Chưa có gì để khôi phục"
-        for k, v in data.items():
-            try:
-                undo(k, v)
-            except Exception:
-                left[k] = v
-        BACKUP.write_text(json.dumps(left), "utf-8")
-        return "✖ Chưa khôi phục được: " + ", ".join(left) if left else "✔ Đã khôi phục cài đặt gốc"
-
-# ----- macOS -----
-def sh(*cmd):
-    return subprocess.run(cmd, capture_output=True, text=True, errors="ignore").stdout
-
-def admin(script):
-    """Hiện hộp thoại xin mật khẩu quản trị một lần cho cả nhóm lệnh."""
-    run("osascript", "-e", f"do shell script {json.dumps(script, ensure_ascii=False)} with administrator privileges")
-
-def mac_service():
-    m = re.search(r"Hardware Port: (Wi-Fi|AirPort)", sh("networksetup", "-listallhardwareports"))
-    return m[1] if m else "Wi-Fi"
-
-class MacApi(Api):
-    def windows(self):
-        return "macOS"
-
-    def ping(self):
-        out = out_of("ping", "-c", "5", "-i", "0.2", "-t", "4", "1.1.1.1")
-        return summary([float(x) for x in re.findall(r"time=([\d.]+) ms", out)], 5)
-
-    def signal(self):
-        m = re.search(r"Signal / Noise: (-\d+) dBm", out_of("system_profiler", "SPAirPortDataType"))
-        return f"{m[1]} dBm" if m else "--"
-
-    def boost(self, keys):
-        cmds, log = [], []
-        try:
-            if "bg" in keys:
-                sh("tmutil", "stopbackup")
-                log.append("✔ Đã dừng bản sao lưu Time Machine đang chạy")
-            if "game" in keys:
-                keep("awdl", True)
-                cmds.append("ifconfig awdl0 down")
-                log.append("✔ Đã tắt AWDL (AirDrop tạm ngưng)")
-            if "dns" in keys:
-                name = mac_service()
-                old = re.findall(r"^[0-9a-fA-F.:]+$", sh("networksetup", "-getdnsservers", name), re.M)
-                best = min(["1.1.1.1", "8.8.8.8", "9.9.9.9"], key=dns_time)
-                keep("macdns", [name, old])
-                cmds.append(f"networksetup -setdnsservers {shlex.quote(name)} {best}")
-                cmds.append("dscacheutil -flushcache && killall -HUP mDNSResponder")
-                log.append("✔ DNS: " + best)
-            if cmds:
-                admin(" && ".join(cmds))
-        except Exception as e:
-            return f"✖ {e}"
-        return "\n".join(log) or "Chưa bật mục nào"
-
-    def restore(self):
-        data, cmds = load(), []
-        if "awdl" in data:
-            cmds.append("ifconfig awdl0 up")
-        if "macdns" in data:
-            name, old = data["macdns"]
-            cmds.append(f"networksetup -setdnsservers {shlex.quote(name)} {' '.join(old) or 'Empty'}")
-        if not cmds:
-            return "Chưa có gì để khôi phục"
-        try:
-            admin(" && ".join(cmds))
-        except Exception as e:
-            return f"✖ {e}"
-        BACKUP.write_text("{}", "utf-8")
-        return "✔ Đã khôi phục cài đặt gốc"
-
-# ----- giao diện -----
-adapter = functools.lru_cache(maxsize=1)(adapter)  # đỡ gọi PowerShell lặp lại
-POWER_NAME = {0: "Tối đa", 1: "Tiết kiệm nhẹ", 2: "Tiết kiệm vừa", 3: "Tiết kiệm"}
-MAC = sys.platform == "darwin"
-
-class UiApi(MacApi if MAC else Api):
-    def boost(self, keys):
-        adapter.cache_clear()
-        return super().boost(keys)
-
-    def restore(self):
-        adapter.cache_clear()
-        return super().restore()
-
-    def current_dns(self):
-        try:
-            if MAC:
-                out = sh("networksetup", "-getdnsservers", mac_service())
-                ips = re.findall(r"^[0-9a-fA-F.:]+$", out, re.M)
+    def choose(self, system):
+        self._demo = not (system == "win" and os.name == "nt")
+        self._dev = Demo() if self._demo else Win()
+        self._orig = self._dev.read()
+        if not self._demo:
+            if BACKUP.exists():
+                self._orig = json.loads(BACKUP.read_text("utf-8"))
             else:
-                name = q(adapter()["Name"])
-                ips = ps(f"(Get-DnsClientServerAddress -InterfaceAlias {name} -AddressFamily IPv4).ServerAddresses").split()
-            return ips[0] if ips else "Tự động"
-        except Exception:
-            return "--"
+                BACKUP.parent.mkdir(parents=True, exist_ok=True)
+                BACKUP.write_text(json.dumps(self._orig), "utf-8")
+        return self._state("Chế độ thử, không đổi máy" if self._demo else "Đã liên kết Windows, đã lưu cài đặt gốc")
 
-    def info(self):
-        """Bảng 'đã chỉnh sửa': đọc từ file sao lưu nên luôn là thay đổi thật."""
-        dns, rows = self.current_dns(), []
-        for k, v in load().items():
-            if k == "dns":
-                rows.append(["DNS", v[1] or "Tự động", dns])
-            elif k == "macdns":
-                rows.append(["DNS", ", ".join(v[1]) or "Tự động", dns])
-            elif k == "power":
-                rows.append(["Nguồn card Wi-Fi", POWER_NAME.get(v[0], str(v[0])), "Tối đa"])
-            elif k == "bg":
-                rows.append(["Tải ngầm", "Đang chạy" if v else "Không chạy", "Đã dừng"])
-            elif k == "game":
-                rows.append(["Ưu tiên game", "Tắt", "Bật"])
-            elif k == "tx":
-                rows.append(["Công suất phát", v[2], "Cao nhất"])
-            elif k == "band":
-                rows.append(["Băng tần", v[2], "Ưu tiên 5 GHz"])
-            elif k == "awdl":
-                rows.append(["AWDL", "Bật", "Tắt"])
-        return {"dns": dns, "rows": rows}
+    def mice(self):
+        return find_mice()
 
-PAGE = r'''<!doctype html><html lang="vi"><head><meta charset="utf-8"><style>
-body{margin:0;overflow:hidden;background:#0a1a38;color:#fff;font-family:'Segoe UI',-apple-system,sans-serif}
-#app{position:fixed;width:1100px;height:700px;transform-origin:0 0;overflow:hidden;background:linear-gradient(#050d24,#1a4a7c 80%)}
-#app>*{position:absolute;box-sizing:border-box}
-h1{left:28px;top:18px;margin:0;font-size:31px;font-weight:900;text-shadow:0 3px 0 #1677b8}h1 b{color:#8fe3ff}
-.os{top:22px;height:40px;border-radius:12px;border:1px solid #cfeaff66;background:#14305a;color:#8ba3c4;font-weight:700;display:flex;align-items:center;justify-content:center}
-.os.me{background:linear-gradient(#fff,#8fd8ff);color:#06223d;box-shadow:0 3px 0 #2b7fb8}
-.g{border:1px solid #cfeaff44;border-radius:20px;background:#ffffff12;box-shadow:0 4px 0 #0003}
-.st{top:77px;height:70px;padding:9px 16px;font-size:12px;color:#c4dcf5}
-.st b{display:block;font-size:26px;color:#7dffb5;white-space:nowrap}.st b.t{font-size:15px;color:#fff;margin-top:8px}
-.card{width:250px;height:73px;display:flex;align-items:center;gap:14px;padding:0 16px;cursor:pointer;font-size:12px;color:#c4dcf5;text-align:left;font-family:inherit}
-.card b{display:block;font-size:14px;color:#fff}.card i{width:48px;height:48px;flex:none;border-radius:15px;display:flex;align-items:center;justify-content:center;font:normal 24px 'Segoe UI Symbol','Segoe UI',sans-serif;color:#fff;box-shadow:0 5px 0 #0006,inset 0 2px 2px #fff8}
-.card.off{opacity:.35}
-button{cursor:pointer;font-family:inherit}button:active{translate:0 4px}button:disabled{cursor:wait}
-#boost{left:400px;top:392px;width:300px;height:72px;border:0;border-radius:36px;font-size:27px;font-weight:900;color:#062038;background:linear-gradient(#fff,#6fd6ff 55%,#2bb0f0);box-shadow:0 8px 0 #0c5f93,0 0 28px #5fd4ff88}
-#undo{left:430px;top:479px;width:240px;height:39px;border:2px solid #ffb3c7;border-radius:20px;background:#3a1730;color:#fff;font-weight:700;font-size:15px;box-shadow:0 5px 0 #7d1f43}
-.panel{top:539px;height:138px;padding:9px 16px;overflow:auto;font-size:12px}
-#chg{left:28px;width:570px;background:#10254acc}#chg h2{margin:0 0 6px;font-size:15px;color:#8fe3ff}
-.row{display:grid;grid-template-columns:130px 1fr 1fr;line-height:22px;color:#8ea6c8}.row span:first-child{color:#dcebff}.row b{color:#7dffb5}
-#cmd{left:613px;width:459px;background:#03080fee;border-radius:12px;font-family:Consolas,monospace;line-height:17px;white-space:pre-wrap}
-.sn{width:4px;height:4px;border-radius:50%;background:#fff;opacity:.7;top:0;pointer-events:none;animation:fall linear infinite}
-@keyframes fall{from{transform:translateY(-10px)}to{transform:translate(25px,710px)}}
-.idle .sn{animation-play-state:paused}@media(prefers-reduced-motion:reduce){.sn{display:none}}
-</style></head><body><div id="app">
-<svg width="1100" height="700" style="left:0;top:0"><circle cx="930" cy="90" r="46" fill="#fff" opacity=".8"/>
-<path d="M0 570 220 330 380 500 600 290 820 520 960 400 1100 540V700H0Z" fill="#173b66"/><path d="M0 620Q250 560 550 625T1100 610V700H0Z" fill="#cfe8fb"/>
-<g fill="#0d2c45"><path id="p" d="M50 510 78 560H66L92 598H74L100 642H0L26 598H12L36 560H24Z"/><use href="#p" x="1005"/><use href="#p" x="72" y="28"/><use href="#p" x="935" y="28"/></g>
-<ellipse cx="550" cy="345" rx="128" ry="28" fill="#8fc6ee"/><ellipse cx="550" cy="336" rx="128" ry="28" fill="#eef9ff"/><ellipse cx="550" cy="336" rx="96" ry="19" fill="none" stroke="#22d3ff" stroke-width="2"/>
-<path d="M480 305 463 218M620 305 637 218M518 280V212M582 280V212" stroke="#2b3c5c" stroke-width="9" stroke-linecap="round"/>
-<path d="M450 292 508 263H592L650 292 593 317H503Z" fill="#46597d"/><path d="M450 292 503 317V337L450 312Z" fill="#14213a"/><path d="M503 317H593V337H503Z" fill="#223454"/><path d="M593 317 650 292V312L593 337Z" fill="#0f1a30"/>
-<g fill="#4dffb0"><circle cx="520" cy="327" r="3"/><circle cx="535" cy="327" r="3"/><circle cx="550" cy="327" r="3"/></g>
-<g fill="none" stroke="#7fe9ff" stroke-width="4" stroke-linecap="round"><path d="M534 242q16-16 32 0"/><path d="M520 226q30-28 60 0"/><path d="M506 209q44-38 88 0"/></g></svg>
-<h1>PHAN NHẤT DINH <b>X GTA5 WF</b></h1>
-<div class="os" style="left:749px;width:70px">Win 7</div><div class="os" style="left:827px;width:79px">Win 8.1</div><div class="os" style="left:914px;width:77px">Win 10</div><div class="os" style="left:998px;width:74px">Win 11</div>
-<div class="g st" style="left:28px;width:156px">Ping<b id="s0">--</b></div><div class="g st" style="left:196px;width:156px">Jitter<b id="s1" style="color:#8fe3ff">--</b></div><div class="g st" style="left:364px;width:156px">Mất gói<b id="s2">--</b></div><div class="g st" style="left:532px;width:156px">Sóng Wi-Fi<b id="s3" style="color:#ffe08a">--</b></div>
-<div class="g st" style="left:700px;width:180px">Máy<b class="t" id="pc">--</b></div><div class="g st" style="left:892px;width:180px">DNS đang dùng<b class="t" id="dns">--</b></div>
-<button id="boost">BOOST NGAY</button><button id="undo">↺ TRỞ VỀ BAN ĐẦU</button>
-<div id="chg" class="g panel"></div><div id="cmd" class="g panel" role="status"></div></div>
-<script>'''
+    def profile(self, data=None):
+        """Có data thì lưu hồ sơ riêng, không thì đọc lại."""
+        if data:
+            PROFILE.parent.mkdir(parents=True, exist_ok=True)
+            PROFILE.write_text(json.dumps(data), "utf-8")
+        return json.loads(PROFILE.read_text("utf-8")) if PROFILE.exists() else None
 
-JS = r"""
-const $=id=>document.getElementById(id), app=$('app'), on=new Set(['game','bg','dns','power','band']);
-const el=(tag,cls,text)=>{const e=document.createElement(tag);e.className=cls||'';if(text!=null)e.textContent=text;app.appendChild(e);return e};
-[['game','🎮','#c58bff,#6a32d9','Chế độ Game','Ưu tiên FiveM, GTA5',28,218],
- ['bg','☁','#ffb36b,#e0571e','Chặn tải ngầm','Windows Update, BITS',28,306],
- ['dns','🌐','#6be9ff,#1673d6','DNS nhanh','Tự đo và chọn',28,394],
- ['power','⚡','#ffe27a,#d99000','Hiệu suất cao','Card Wi-Fi không ngủ',822,218],
- ['band','📶','#7dffb5,#0f9d6a','Ưu tiên 5 GHz','Khi router hỗ trợ',822,306],
- ['safe','🛡','#ff8fb1,#cc2f66','Sao lưu an toàn','Khôi phục 1 nút',822,394]
-].forEach(([k,icon,color,name,sub,x,y])=>{
- if(OS==='macOS'){if(k==='game'){name='Tắt AWDL';sub='Giảm giật do AirDrop'}
-  if(k==='bg'){name='Dừng Time Machine';sub='Bản sao lưu đang chạy'}
-  if(k==='power'||k==='band'){sub='macOS tự quản lý';on.delete(k)}}
- const c=el('button','g card');c.style.cssText=`left:${x}px;top:${y}px`;
- c.innerHTML=`<i style="background:linear-gradient(145deg,${color})">${icon}</i><span><b>${name}</b>${sub}</span>`;
- if(OS==='macOS'&&(k==='power'||k==='band'))c.classList.add('off');
- else c.onclick=k==='safe'?()=>work('restore'):()=>{on.has(k)?on.delete(k):on.add(k);c.classList.toggle('off',!on.has(k))}});
-for(let i=0;i<16;i++){const s=el('div','sn');s.style.left=(i*71+20)%1090+'px';s.style.animationDuration=(8+i%6)+'s';s.style.animationDelay=-i*1.3+'s'}
-document.querySelectorAll('.os').forEach(b=>{if(OS==='macOS'&&b.textContent==='Win 11')b.textContent='macOS';b.classList.toggle('me',b.textContent===OS)});
-$('pc').textContent=OS.replace('Win ','Windows ');
-const print=t=>{$('cmd').append(t+'\n');$('cmd').scrollTop=1e6};
-function table(rows){const box=$('chg');box.innerHTML=`<h2>ĐÃ CHỈNH SỬA · NÂNG CẤP (${rows.length})</h2>`;
- if(!rows.length)box.append('Chưa thay đổi gì. Bấm BOOST NGAY để tối ưu.');
- rows.forEach(([n,a,b])=>{const r=document.createElement('div');r.className='row';
-  [['span',n],['span',a],['b','→ '+b]].forEach(([t,v])=>{const e=document.createElement(t);e.textContent=v;r.append(e)});box.append(r)})}
-let ready=false,busy=false;
-const lock=v=>{busy=v;$('boost').disabled=$('undo').disabled=v;$('boost').textContent=v?'ĐANG CHẠY...':'BOOST NGAY'};
-async function refresh(){
- const [p,s,i]=await Promise.all([pywebview.api.ping(),pywebview.api.signal(),pywebview.api.info()]);
- p.forEach((v,n)=>$('s'+n).textContent=v);$('s3').textContent=s;$('dns').textContent=i.dns;table(i.rows);
- print(`> ping 1.1.1.1\nReply: time=${p[0]} | loss ${p[2]}`)}
-async function work(name){if(!ready||busy)return;lock(true);
- try{print('> '+name+' ...');print(await(name==='boost'?pywebview.api.boost([...on]):pywebview.api.restore()));await refresh()}
- catch(e){print('✖ '+e)}lock(false)}
-$('boost').onclick=()=>work('boost');$('undo').onclick=()=>work('restore');
-async function start(){if(ready||!(window.pywebview&&pywebview.api&&pywebview.api.info))return;
- ready=true;clearInterval(timer);lock(true);try{await refresh();print('[✔] Sẵn sàng')}catch(e){print('✖ '+e)}lock(false)}
-const timer=setInterval(start,100);table([]);print('Đang kết nối...');
-// vào game (cửa sổ mất focus) thì dừng hiệu ứng để không tốn GPU
-addEventListener('blur',()=>app.classList.add('idle'));addEventListener('focus',()=>app.classList.remove('idle'));
-function fit(){const k=Math.min(innerWidth/1100,innerHeight/700);app.style.transform=`scale(${k})`;
- app.style.left=(innerWidth-1100*k)/2+'px';app.style.top=(innerHeight-700*k)/2+'px'}
-addEventListener('resize',fit);fit();
-"""
+    def apply(self, speed, accel, scroll, dbl):
+        new = {"speed": max(1, min(20, int(speed))), "accel": [6, 10, 1] if accel else [0, 0, 0],
+               "scroll": max(1, min(20, int(scroll))), "dbl": max(200, min(900, int(dbl)))}
+        return self._write(new, "Đã áp dụng")
+
+    def restore(self):
+        return self._write(self._orig, "Đã trở về ban đầu")
+
+    def _write(self, s, msg):
+        try:
+            self._dev.write(s)
+        except Exception as e:
+            msg = f"Lỗi: {e}"
+        return self._state(msg)
+
+    def _state(self, msg):
+        now = self._dev.read()
+        show = lambda k, v: ("Bật" if v[2] else "Tắt") if k == "accel" else v
+        rows = [[NAMES[k], show(k, self._orig[k]), show(k, now[k])] for k in NAMES if now[k] != self._orig[k]]
+        return {"now": now, "rows": rows, "msg": msg, "demo": self._demo}
+
+HTML = r'''<!doctype html><html lang="vi"><head><meta charset="utf-8"><style>
+body{margin:0;overflow:hidden;background:#140807;color:#fff1e4;font-family:'Segoe UI',-apple-system,sans-serif;user-select:none}
+#app{position:fixed;width:1100px;height:700px;transform-origin:0 0;overflow:hidden}
+#app>*,.full{position:absolute;box-sizing:border-box}
+h1{left:28px;top:12px;margin:0;font-size:30px;color:#ff8a2a}
+.p{width:300px;background:#22100dee;border:1px solid #6b2a18;border-radius:6px 18px;padding:12px 18px;font-size:13px}
+.p h2{margin:0 0 6px;font-size:15px;color:#ffb347}.r{display:flex;justify-content:space-between;align-items:center;line-height:30px}.r b{color:#ffd9a0}
+input[type=range]{width:100%;accent-color:#ff6a1f}input[type=number]{width:80px;background:#140807;color:#fff;border:1px solid #6b2a18}
+button{cursor:pointer;font:600 14px inherit;color:#fff1e4;background:#22100d;border:1px solid #6b2a18;border-radius:6px 14px;padding:10px 18px}
+button.on,.big{background:#ff6a1f;color:#1a0704;font-weight:900}
+.full{inset:0;z-index:5;background:#140807f5;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:22px}
+.full[hidden]{display:none}
+.dot{width:14px;height:14px}.part{fill:#090404;stroke:#ffb347;stroke-width:2}.part.hit{fill:var(--led)}
+#t{position:absolute;width:38px;height:38px;border-radius:50%;background:radial-gradient(#fff 15%,#ff6a1f 20% 55%,#fff 60%,#ff2e2e 65%)}
+#app{background:radial-gradient(circle at 50% 45%,#4a140a,#140807 60%)}
+h1{background:linear-gradient(90deg,#ffd23f,#ff6a1f,#ff2e2e);-webkit-background-clip:text;color:transparent}h1 span{color:#fff1e4!important}
+.p{background:linear-gradient(160deg,#3a1a14e6,#1a0b09f2);border-color:#ff6a1f66;box-shadow:0 8px 22px #0008,inset 0 1px 0 #ffb34755}
+button:hover{filter:brightness(1.2)}.big{background:linear-gradient(#ffc247,#ff5a14)!important}
+#mouse{filter:drop-shadow(0 18px 14px #000a) drop-shadow(0 0 18px var(--led));transition:transform .12s}
+#name{left:345px;top:58px;width:410px;text-align:center;padding:6px;border:1px solid #ffb34766;border-radius:20px;background:#22100dcc;cursor:pointer;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;font-weight:700}
+.ember{width:5px;height:5px;border-radius:50%;background:#ffb347;top:690px;pointer-events:none;animation:up linear infinite}@keyframes up{to{transform:translate(30px,-620px);opacity:0}}
+</style></head><body><div id="app" style="--led:#ff6a1f">
+<svg width="1100" height="700" style="left:0;top:0"><circle cx="550" cy="330" r="230" fill="#ff5a14" opacity=".12"/><path d="M0 700V610L200 500 330 570 450 455H650L770 570 920 480 1100 600V700Z" fill="#2c100b"/><path d="M450 455H650L625 472 600 462 575 520 560 470 520 478 500 560 488 466Z" fill="#ff6a1f"/><path d="M0 668Q180 640 370 672T760 665T1100 660V700H0Z" fill="#ff4a0e"/></svg>
+<h1>PHAN NHẤT DINH <span style="color:#fff1e4">CHUỘT GTA5</span></h1>
+<div id="name">Đang tìm chuột...</div>
+<div style="right:28px;top:12px;display:flex;gap:8px"><button id="react">⚡ Phản xạ</button><button class="pf" data-v="8">Bắn súng</button><button class="pf" data-v="10">Lái xe</button><button class="pf" data-v="6">Sniper</button><button id="train" class="big">🎯 Sân tập aim</button></div>
+<div class="p" style="left:28px;top:80px"><h2>Độ nhạy chuột</h2>
+<div class="r"><span>Tốc độ con trỏ</span><b id="vs"></b></div><input id="speed" type="range" min="1" max="20">
+<div class="r"><span>Tăng tốc chuột</span><input id="accel" type="checkbox"></div>
+<div class="r"><span>Dòng mỗi nấc cuộn</span><b id="vc"></b></div><input id="scroll" type="range" min="1" max="20">
+<div class="r"><span>Thời gian click đúp (ms)</span><b id="vd"></b></div><input id="dbl" type="range" min="200" max="900" step="50"></div>
+<div class="p" style="left:28px;top:365px"><h2>eDPI</h2><div class="r">DPI chuột <input id="dpi" type="number" value="800"></div><div class="r">Sens GTA5 <input id="sens" type="number" value="30"></div><div class="r">eDPI <b id="edpi"></b></div></div>
+<div class="p" style="right:28px;top:80px"><h2>Đo chuột</h2><div class="r">Tần số (rê chuột nhanh)<b id="hz">-- Hz</b></div><div class="r">Click / giây<b id="cps">0</b></div><div class="r">Nghi lỗi click đúp<b id="bad">0 lần</b></div><div class="r">Click trái / giữa / phải<b id="count">0 / 0 / 0</b></div><div class="r">Quãng đường rê<b id="dist">0 px</b></div></div>
+<div class="p" style="right:28px;top:292px"><h2>Đèn chuột 3D</h2><div class="r" id="colors"></div></div>
+<svg id="mouse" width="300" height="390" viewBox="0 0 340 420" style="left:400px;top:96px">
+<defs><radialGradient id="m" cx=".35" cy=".28" r=".85"><stop offset="0" stop-color="#7a5048"/><stop offset=".55" stop-color="#2e1a18"/><stop offset="1" stop-color="#0c0605"/></radialGradient></defs>
+<ellipse cx="170" cy="385" rx="125" ry="24" fill="#ff5a14" opacity=".45"/>
+<path d="M170 28C250 28 278 100 270 185C263 250 290 278 270 335C250 385 205 392 170 392S90 385 70 335C50 278 77 250 70 185C62 100 90 28 170 28Z" fill="url(#m)" style="stroke:var(--led)" stroke-width="3"/>
+<path id="b0" class="part" d="M165 34C105 38 80 90 80 165Q125 185 165 178Z"/><path id="b2" class="part" d="M175 34C235 38 260 90 260 165Q215 185 175 178Z"/>
+<rect id="b1" class="part" x="154" y="65" width="32" height="72" rx="16"/>
+<path id="b4" class="part" d="M67 200 54 204V238L68 242Z"/><path id="b3" class="part" d="M69 248 56 252V284L72 286Z"/>
+<path d="M170 262 196 320 182 314 170 336 158 314 144 320Z" style="fill:var(--led)"/></svg>
+<button id="apply" class="big" style="left:400px;top:490px;width:300px;height:64px;font-size:22px;box-shadow:0 7px 0 #8c2405">ÁP DỤNG CÀI ĐẶT</button>
+<button id="undo" style="left:440px;top:575px;width:220px">↺ Trở về ban đầu</button>
+<button id="save" style="left:400px;top:632px;width:145px">💾 Lưu hồ sơ</button><button id="load" style="left:555px;top:632px;width:145px">📂 Nạp hồ sơ</button>
+<div id="rx" class="full" hidden></div>
+<div class="p" style="left:28px;top:530px;height:150px;overflow:auto"><h2>Đã chỉnh sửa</h2><div id="rows"></div></div>
+<div class="p" style="right:28px;top:400px;height:280px;overflow:auto;font-family:Consolas,monospace;white-space:pre-wrap"><h2>Nhật ký</h2><div id="log"></div></div>
+<div id="arena" class="full" hidden style="background:#140807;cursor:crosshair"><div id="t"></div><b id="score" style="position:absolute;top:16px"></b><button id="quit" style="position:absolute;right:20px;top:12px">Thoát</button></div>
+<div id="pick" class="full"><h1 style="position:static">Bạn đang dùng máy nào?</h1><div style="display:flex;gap:20px"><button class="big" data-os="win" style="width:240px;height:110px;font-size:24px">Windows<br><small>liên kết thật</small></button><button data-os="mac" style="width:240px;height:110px;font-size:24px">macOS<br><small>chỉ thử giao diện</small></button></div><span id="wait"></span></div>
+</div><script>
+const $=id=>document.getElementById(id), all=s=>document.querySelectorAll(s), app=$('app');
+const log=t=>$('log').append('> '+t+'\n');
+function show(){$('vs').textContent=$('speed').value+' / 20';$('vc').textContent=$('scroll').value;$('vd').textContent=$('dbl').value;
+ $('edpi').textContent=$('dpi').value*$('sens').value}
+function render(s){const n=s.now;$('speed').value=n.speed;$('accel').checked=!!n.accel[2];$('scroll').value=n.scroll;$('dbl').value=n.dbl;show();
+ $('rows').textContent=s.rows.length?s.rows.map(r=>`${r[0]}: ${r[1]} → ${r[2]}`).join('\n'):'Chưa thay đổi gì';$('rows').style.whiteSpace='pre';log(s.msg)}
+async function call(fn){try{render(await fn());return true}catch(e){log('Lỗi: '+e);$('wait').textContent='Lỗi: '+e;return false}}
+all('[data-os]').forEach(b=>b.onclick=async()=>{if(!window.pywebview?.api?.choose){$('wait').textContent='Đang kết nối, bấm lại sau 1 giây';return}
+ if(await call(()=>pywebview.api.choose(b.dataset.os))){$('pick').hidden=true;scan()}});
+all('input').forEach(i=>i.oninput=show);
+$('apply').onclick=()=>call(()=>pywebview.api.apply($('speed').value,$('accel').checked,$('scroll').value,$('dbl').value));
+$('undo').onclick=()=>call(()=>pywebview.api.restore());
+all('.pf').forEach(b=>b.onclick=()=>{all('.pf').forEach(x=>x.classList.toggle('on',x===b));$('speed').value=b.dataset.v;$('accel').checked=false;show();log('Hồ sơ '+b.textContent+', bấm Áp dụng')});
+['#ff6a1f','#ffd23f','#ff2e2e','#38d6ff'].forEach(c=>{const b=document.createElement('button');b.style.cssText=`background:${c};width:44px;height:36px`;b.onclick=()=>app.style.setProperty('--led',c);$('colors').append(b)});
+let clicks=[],last=0,bad=0,times=[];
+addEventListener('mousedown',e=>{$('b'+e.button)?.classList.add('hit');if(e.button>2)e.preventDefault();
+ if(e.button===0){const t=performance.now();if(t-last<60)$('bad').textContent=++bad+' lần';last=t;clicks.push(t)}});
+addEventListener('mouseup',e=>{$('b'+e.button)?.classList.remove('hit');if(e.button>2)e.preventDefault()});
+addEventListener('contextmenu',e=>e.preventDefault());
+addEventListener('wheel',()=>{$('b1').classList.add('hit');setTimeout(()=>$('b1').classList.remove('hit'),120)});
+addEventListener('pointermove',e=>(e.getCoalescedEvents?.().length?e.getCoalescedEvents():[e]).forEach(x=>times.push(x.timeStamp)));
+setInterval(()=>{const t=performance.now();clicks=clicks.filter(c=>t-c<1000);$('cps').textContent=clicks.length;
+ times=times.filter(c=>t-c<500);if(times.length>10)$('hz').textContent=Math.round((times.length-1)*1000/(times.at(-1)-times[0]))+' Hz'},250);
+let hit=0,miss=0,end=0,timer;
+function move(){$('t').style.left=80+Math.random()*900+'px';$('t').style.top=80+Math.random()*540+'px'}
+function stop(){clearInterval(timer);end=0;$('t').hidden=true}
+$('train').onclick=()=>{hit=miss=0;end=Date.now()+30000;$('arena').hidden=false;$('t').hidden=false;move();clearInterval(timer);
+ timer=setInterval(()=>{const left=Math.ceil((end-Date.now())/1000),acc=Math.round(hit*100/(hit+miss||1));
+  $('score').textContent=`Còn ${Math.max(left,0)} giây | Trúng ${hit} | Chính xác ${acc}%`;if(left<=0)stop()},100)};
+$('arena').onmousedown=e=>{if(!end||e.button||e.target.id==='quit')return;if(e.target.id==='t'){hit++;move()}else miss++};
+$('quit').onclick=()=>{stop();$('arena').hidden=true};
+function fit(){const k=Math.min(innerWidth/1100,innerHeight/700);app.style.transform=`scale(${k})`;app.style.left=(innerWidth-1100*k)/2+'px';app.style.top=(innerHeight-700*k)/2+'px'}
+addEventListener('resize',fit);fit();show();
+
+async function scan(){$('name').textContent='Đang tìm chuột...';try{const m=await pywebview.api.mice();
+ $('name').textContent=m.length?'🖱 '+m.map(x=>x.filter(Boolean).join(' · ')).join('  |  '):'Không đọc được tên chuột (bấm để quét lại)';
+ $('name').title=$('name').textContent}catch(e){log('Lỗi: '+e)}}
+$('name').onclick=scan;
+$('save').onclick=async()=>{await pywebview.api.profile({speed:$('speed').value,accel:$('accel').checked,scroll:$('scroll').value,dbl:$('dbl').value});log('Đã lưu hồ sơ của bạn')};
+$('load').onclick=async()=>{const d=await pywebview.api.profile();if(!d)return log('Chưa lưu hồ sơ nào');
+ for(const k of['speed','scroll','dbl'])$(k).value=d[k];$('accel').checked=d.accel;show();log('Đã nạp hồ sơ, bấm Áp dụng')};
+const count=[0,0,0];let dist=0,prev;
+addEventListener('mousedown',e=>{if(e.button<3){count[e.button]++;$('count').textContent=count.join(' / ')}});
+addEventListener('pointermove',e=>{if(prev)dist+=Math.hypot(e.clientX-prev[0],e.clientY-prev[1]);prev=[e.clientX,e.clientY];$('dist').textContent=Math.round(dist)+' px';
+ $('mouse').style.transform=`perspective(700px) rotateY(${(e.clientX/innerWidth-.5)*30}deg) rotateX(${(.5-e.clientY/innerHeight)*18}deg)`});
+let wait,go=0;const rx=$('rx');
+function arm(msg){go=0;rx.style.background='#3a0d08';rx.innerHTML=`<h1 style="position:static">${msg}</h1><span>Chờ màu xanh rồi click. Chuột phải để thoát.</span>`;
+ clearTimeout(wait);wait=setTimeout(()=>{rx.style.background='#0f6b3c';go=performance.now()},1500+Math.random()*3000)}
+$('react').onclick=()=>{rx.hidden=false;arm('Sẵn sàng...')};
+rx.onmousedown=e=>{if(e.button===2){clearTimeout(wait);rx.hidden=true}else if(e.button===0)arm(go?Math.round(performance.now()-go)+' ms':'Sớm quá!')};
+for(let i=0;i<14;i++){const d=document.createElement('div');d.className='ember';d.style.cssText=`position:absolute;left:${(i*83+30)%1080}px;animation-duration:${6+i%5}s;animation-delay:-${i}s`;app.insertBefore(d,app.children[1])}
+</script></body></html>'''
 
 if __name__ == "__main__":
-    if os.name == "nt" and not ctypes.windll.shell32.IsUserAnAdmin():
-        args = None if getattr(sys, "frozen", False) else f'"{os.path.abspath(__file__)}"'
-        ctypes.windll.shell32.ShellExecuteW(None, "runas", sys.executable, args, None, 1)
-        sys.exit()
-    if os.name != "nt" and not MAC:
-        sys.exit("Tool chỉ hỗ trợ Windows và macOS.")
-    api = UiApi()
-    html = PAGE + "const OS=" + json.dumps(api.windows()) + ";" + JS + "</script></body></html>"
-    webview.create_window("PHAN NHẤT DINH X GTA5 WF", html=html, js_api=api, width=1120, height=745)
+    webview.create_window("PHAN NHẤT DINH - CHUỘT GTA5", html=HTML, js_api=Api(), width=1120, height=745)
     webview.start()
